@@ -57,10 +57,10 @@ index 3bfad8351..c8afd2e9d 100644
  	iommu_domain*domain;
  	unsigned*slots;
 diff --git a/kernel/drivers/soc/iommu/arm-smmu/platform.c b/kernel/drivers/soc/iommu/arm-smmu/platform.c
-index 971e4f4a8..ce8291ded 100644
+index 971e4f4a8..bd1a1d7ae 100644
 --- a/kernel/drivers/soc/iommu/arm-smmu/platform.c
 +++ b/kernel/drivers/soc/iommu/arm-smmu/platform.c
-@@ -141,6 +141,44 @@ fail:
+@@ -141,6 +141,56 @@ fail:
  	return r;
  }
  
@@ -90,8 +90,20 @@ index 971e4f4a8..ce8291ded 100644
 +	}
 +	uint32_t reg=smmu_context_base(hw,bank)+SMMU_CB_SCTLR;
 +	uint32_t saved=smmu_read(hw,reg);
++	/* ExitBootServices repeats the release after the boot debugger. */
++	if(a->debug_direct)return saved&SMMU_SCTLR_M?EIO:0;
 +	if(!(saved&SMMU_SCTLR_M))return EIO;
-+	smmu_write(hw,reg,saved&~SMMU_SCTLR_M);
++	/* Match smmu_firmware_stream() cacheability on a coherent master.
++	 * Otherwise USB sees stale descriptors in cached KDNET buffers. */
++	uint32_t direct=saved&~SMMU_SCTLR_M;
++	if(dma_is_coherent(a->consumer)){
++		direct&=~(SMMU_SCTLR_SHCFG_NSH|(3U<<24)|(3U<<26));
++		direct|=SMMU_SCTLR_WACFG_WA|SMMU_SCTLR_RACFG_RA|SMMU_SCTLR_SHCFG_ISH|
++			SMMU_SCTLR_MTCFG|SMMU_SCTLR_MEMATTR_WB;
++	}
++	smmu_write(hw,reg,direct);
++	dev_info(hw->dev,"KDNET USB coherent=%d SCTLR %#x -> %#x",
++		dma_is_coherent(a->consumer),saved,smmu_read(hw,reg));
 +	if(smmu_read(hw,reg)&SMMU_SCTLR_M){
 +		smmu_write(hw,reg,saved);
 +		return EIO;
@@ -105,7 +117,7 @@ index 971e4f4a8..ce8291ded 100644
  static int smmu_handoff_release(iommu_domain*core,device*consumer){
  	arm_smmu_domain*domain=core?core->private:NULL;
  	arm_smmu_attachment*attachment;
-@@ -155,6 +193,14 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
+@@ -155,6 +205,14 @@ static int smmu_handoff_release(iommu_domain*core,device*consumer){
  		mutex_unlock(&hw->lock);
  		return ENOENT;
  	}
@@ -120,7 +132,7 @@ index 971e4f4a8..ce8291ded 100644
  	bool coherent=dma_is_coherent(consumer);
  	for(unsigned index=0;index<attachment->count;index++){
  		int error=smmu_firmware_stream(hw,attachment->slots[index],coherent);
-@@ -177,6 +223,15 @@ static int smmu_handoff_restore(iommu_domain*core,device*consumer){
+@@ -177,6 +235,15 @@ static int smmu_handoff_restore(iommu_domain*core,device*consumer){
  		mutex_unlock(&hw->lock);
  		return ENOENT;
  	}
