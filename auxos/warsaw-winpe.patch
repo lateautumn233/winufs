@@ -23,6 +23,26 @@ index 510926bb2..e1ac64f73 100644
  extern bool blk_disk_read_only(gendisk*disk);
  extern bool blk_disk_media_present(gendisk*disk);
  /* Zero denotes an untracked disk; never manufacture a media identity for it. */
+diff --git a/kernel/drivers/base/acpi/dt/dbg2.c b/kernel/drivers/base/acpi/dt/dbg2.c
+index cd63b2709..9e253e3c0 100644
+--- a/kernel/drivers/base/acpi/dt/dbg2.c
++++ b/kernel/drivers/base/acpi/dt/dbg2.c
+@@ -3,6 +3,7 @@
+ 
+ #include"acpi-dt.h"
+ #include<stdlib.h>
++#include<kernel/core/log.h>
+ 
+ #define DBG2_INFO_SIZE 22U
+ #define DBG2_GAS_SIZE 12U
+@@ -82,6 +83,7 @@ int acpi_dt_build_dbg2(acpi_dt_context*context,acpi_dt_table*table){
+ 	for(size_t i=0;i<ports->count;i++){
+ 		const acpi_dt_dbg2_port*port=ports->entries+i;
+ 		if(!port->windows||port->windows>DBG2_MAX_WINDOWS||!port->name||(port->oem_size&&!port->oem_data))return EINVAL;
++		log_info("Warsaw DBG2[%zu] %04x:%04x %s base=%#llx OEM=%u",i,(unsigned)port->type,(unsigned)port->subtype,port->name,(unsigned long long)port->base[0],(unsigned)port->oem_size);
+ 		size_t entry=DBG2_ENTRY_SIZE(port->windows,copy_name(NULL,port->name))+port->oem_size;
+ 		if(entry>UINT16_MAX)return E2BIG;
+ 		length+=entry;
 diff --git a/kernel/drivers/storage/block/loop.c b/kernel/drivers/storage/block/loop.c
 index c19d32bc8..1f622abac 100644
 --- a/kernel/drivers/storage/block/loop.c
@@ -62,88 +82,47 @@ index c19d32bc8..1f622abac 100644
  static int loop_geometry(file*backing,const struct loop_config*config,
  	unsigned*block_out,uint64_t*bytes_out){
  	size_t file_size;
-diff --git a/kernel/firmware/acpi/arm/fixed.c b/kernel/firmware/acpi/arm/fixed.c
-index 0db4fba65..cfae8ccea 100644
---- a/kernel/firmware/acpi/arm/fixed.c
-+++ b/kernel/firmware/acpi/arm/fixed.c
-@@ -75,6 +75,69 @@ static int spcr(acpi_arm_generation*generation){
- 	);
+diff --git a/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c b/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c
+index c27fb9512..ea899455f 100644
+--- a/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c
++++ b/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c
+@@ -126,7 +126,10 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
+ 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
+ 	dwc3_writel(g,DWC3_DEVTEN,0);
+ 	/* Always verify DSTS: activation may fail before g->running becomes true. */
+-	if((r=dwc3_run_stop_locked(g,false))!=0){
++	/* Live ADB requests can prevent DEVCTRLHLT. End transfers and
++	 * drain the masked event ring as on gadget pull-up removal. */
++	r=g->running?dwc3_quiesce_locked(g,&flags):dwc3_run_stop_locked(g,false);
++	if(r){
+ 		dwc3_writel(g,DWC3_DEVTEN,dwc3_event_enable_mask(g));
+ 		dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
+ 		g->stopping=false;
+diff --git a/kernel/drivers/usb/dwc3/dwc3-gadget/gadget-controller.h b/kernel/drivers/usb/dwc3/dwc3-gadget/gadget-controller.h
+index 4c2ab54e7..0019479a7 100644
+--- a/kernel/drivers/usb/dwc3/dwc3-gadget/gadget-controller.h
++++ b/kernel/drivers/usb/dwc3/dwc3-gadget/gadget-controller.h
+@@ -557,6 +557,7 @@ extern void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info);
+ extern bool dwc3_irq_handler(unsigned irq,void*arg);
+ extern int dwc3_start_event_worker(dwc3_gadget*g);
+ extern int dwc3_stop_event_worker(dwc3_gadget*g);
++extern int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags);
+ extern int dwc3_run_stop_locked(dwc3_gadget*g,bool run);
+ extern int dwc3_sync_speed_locked(dwc3_gadget*g,usb_speed speed);
+ extern int dwc3_rearm_superspeed_locked(dwc3_gadget*g);
+diff --git a/kernel/drivers/usb/dwc3/dwc3-gadget/gadget.c b/kernel/drivers/usb/dwc3/dwc3-gadget/gadget.c
+index 6ccfcdada..3532f1aa4 100644
+--- a/kernel/drivers/usb/dwc3/dwc3-gadget/gadget.c
++++ b/kernel/drivers/usb/dwc3/dwc3-gadget/gadget.c
+@@ -45,7 +45,7 @@ int dwc3_run_stop_locked(dwc3_gadget*g,bool run){
+ 	return r;
  }
  
-+/* Microsoft requires a debug port on every system: without DBG2 the Windows
-+ * kernel finds no KD transport. The port is the console UART, as the firmware
-+ * of a virtual machine normally publishes it. */
-+typedef struct __attribute__((packed)) acpi_dbg2_device{
-+	uint8_t revision;
-+	uint16_t length;
-+	uint8_t registers;
-+	uint16_t name_length;
-+	uint16_t name_offset;
-+	uint16_t oem_length;
-+	uint16_t oem_offset;
-+	uint16_t type;
-+	uint16_t subtype;
-+	uint16_t reserved;
-+	uint16_t base_offset;
-+	uint16_t size_offset;
-+	acpi_gas base;
-+	uint32_t size;
-+}acpi_dbg2_device;
-+
-+_Static_assert(sizeof(acpi_dbg2_device)==38,"DBG2 serial device");
-+
-+#define ACPI_DBG2_PORT_SERIAL 0x8000
-+
-+static int dbg2(acpi_arm_generation*generation){
-+	if(!generation->console)return 0;
-+	const acpi_object_description*uart=generation->console;
-+	char path[64]="\\_SB.";
-+	if(strlcat(path,uart->name,sizeof(path))>=sizeof(path))return EOVERFLOW;
-+	size_t name_size=strlen(path)+1;
-+	size_t device_size=sizeof(acpi_dbg2_device)+name_size;
-+	size_t payload=sizeof(uint32_t)*2+device_size;
-+	uint8_t*bytes=zalloc(payload);
-+	if(!bytes)return ENOMEM;
-+	/* Offsets in the table are counted from the start of their own structure. */
-+	uint32_t offset=(uint32_t)(sizeof(acpi_header)+sizeof(uint32_t)*2),count=1;
-+	memcpy(bytes,&offset,sizeof(offset));
-+	memcpy(bytes+sizeof(uint32_t),&count,sizeof(count));
-+	acpi_dbg2_device*device=(acpi_dbg2_device*)(bytes+sizeof(uint32_t)*2);
-+	device->length=(uint16_t)device_size;
-+	device->registers=1;
-+	device->name_length=(uint16_t)name_size;
-+	device->name_offset=(uint16_t)sizeof(*device);
-+	device->type=ACPI_DBG2_PORT_SERIAL;
-+	switch(uart->uart.type){
-+		case ACPI_SERIAL_PL011:device->subtype=ACPI_SPCR_PL011;break;
-+		case ACPI_SERIAL_GENI:device->subtype=ACPI_SPCR_GENI;break;
-+		default:device->subtype=ACPI_SPCR_SBSA;break;
-+	}
-+	device->base_offset=offsetof(acpi_dbg2_device,base);
-+	device->size_offset=offsetof(acpi_dbg2_device,size);
-+	device->base=(acpi_gas){
-+		.space=0,.width=uart->uart.width,
-+		.access=uart->uart.width==ACPI_SERIAL_32BIT?3:1,.address=uart->uart.base,
-+	};
-+	device->size=uart->uart.size?(uint32_t)uart->uart.size:0x1000;
-+	memcpy(bytes+sizeof(uint32_t)*2+sizeof(*device),path,name_size);
-+	acpi_table_token token;
-+	int error=acpi_set_add_table(generation->tables,"DBG2",0,bytes,payload,&token);
-+	free(bytes);
-+	return error;
-+}
-+
- static uint32_t frame_flags(uint32_t flags){
- 	/* GT frame interrupt flags share the per-processor timer encoding. */
- 	return flags&(ACPI_TIMER_INTERRUPT_EDGE|ACPI_TIMER_INTERRUPT_LOW);
-@@ -157,5 +220,6 @@ int acpi_arm_add_fixed(acpi_arm_generation*generation,acpi_table_token dsdt){
- 		if((error=acpi_set_link(generation->tables,token,ACPI_TABLE_LINK_FACS,facs_token)))return error;
- 	}
- 	if((error=gtdt(generation)))return error;
--	return spcr(generation);
-+	if((error=spcr(generation)))return error;
-+	return dbg2(generation);
- }
+-static int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags){
++int dwc3_quiesce_locked(dwc3_gadget*g,uintn_t*flags){
+ 	int r;
+ 	g->stopping=true;
+ 	for(unsigned i=2;i<g->num_eps;i++)if((r=dwc3_end_transfer_locked(&g->eps[i],true))){
 diff --git a/kernel/kexec/arm64/prepare.c b/kernel/kexec/arm64/prepare.c
 index 16b6d3ef3..7a2a8247b 100644
 --- a/kernel/kexec/arm64/prepare.c
@@ -158,6 +137,18 @@ index 16b6d3ef3..7a2a8247b 100644
  	return 0;
  }
  
+diff --git a/kernel/uefi/domain/domain-private.h b/kernel/uefi/domain/domain-private.h
+index 3d94837db..7a1e06089 100644
+--- a/kernel/uefi/domain/domain-private.h
++++ b/kernel/uefi/domain/domain-private.h
+@@ -147,6 +147,7 @@ struct efi_domain{
+ 	efi_domain_state state;
+ 	efi_execution_level execution;
+ 	efi_handoff_mode handoff;
++	bool warsaw_debug_yield;
+ 	uint64_t vm_boot_disk;
+ 	uint64_t vm_boot_generation;
+ 	uint64_t vm_timeout_ms;
 diff --git a/kernel/uefi/domain/lifecycle.c b/kernel/uefi/domain/lifecycle.c
 index 4504cb749..c75801b86 100644
 --- a/kernel/uefi/domain/lifecycle.c
@@ -221,8 +212,31 @@ index bb5ad3586..5468b1a3e 100644
  		if(builder.kept){
  			free(domain->map_cache);
  			domain->map_cache=builder.kept;
+diff --git a/kernel/uefi/execution/arm64/native-el1.c b/kernel/uefi/execution/arm64/native-el1.c
+index c8b0fad4d..ffbe77983 100644
+--- a/kernel/uefi/execution/arm64/native-el1.c
++++ b/kernel/uefi/execution/arm64/native-el1.c
+@@ -130,6 +130,18 @@ static efi_native_domain*find(efi_domain*domain){
+ int efi_native_prepare(efi_domain*domain){
+ 	int error=0;
+ 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
++	/* DWC3 core and QSCRATCH on Warsaw. Require the published DBG2
++	 * aperture and normal MMIO validation for both page ranges. */
++	if(domain->warsaw_debug_yield){
++		error=efi_configuration_debug_port(domain,0xa600000,0x100000);
++		if(!error)error=efi_arm64_cpu_map_device_locked(domain,0xa600000,0xe000);
++		if(!error)error=efi_arm64_cpu_map_device_locked(domain,0xa6f8000,0x1000);
++		if(error){
++			log_error("KDNET DWC3 map failed: %d",error);
++			goto done;
++		}
++		log_info("KDNET DWC3 core and QSCRATCH mapped");
++	}
+ 	if(find(domain))goto done;
+ 	efi_native_domain*native=zalloc(sizeof(*native));
+ 	if(!native){
 diff --git a/kernel/uefi/execution/control.c b/kernel/uefi/execution/control.c
-index 12b4b8654..d4202d7b7 100644
+index 12b4b8654..e7aa7b186 100644
 --- a/kernel/uefi/execution/control.c
 +++ b/kernel/uefi/execution/control.c
 @@ -132,8 +132,8 @@ static int create_runtime(ipcbus_kcall*call,void*priv){
@@ -236,6 +250,36 @@ index 12b4b8654..d4202d7b7 100644
  		efi_domain_create_handoff((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout);
  	if(!domain)return -(errno?:ENOMEM);
  	ipcbus_writer w;
+@@ -242,7 +242,12 @@ static int run_image(ipcbus_kcall*call,void*priv){
+ 		if(r){user_task_discard(child);goto done;}
+ 	}
+ 	/* A boot debugger in the image takes the USB debug port itself: let go of it first. */
+-	if(debug_yield)yielded=device_debug_yield_begin()>0;
++	if(debug_yield){
++		yielded=device_debug_yield_begin()>0;
++		if(!yielded){user_task_discard(child);r=ENODEV;goto done;}
++		if(domain->vm_boot_disk&&domain->handoff==EFI_HANDOFF_KEXEC)
++			domain->warsaw_debug_yield=true;
++	}
+ 	pin=task_get(child);
+ 	if((r=task_start(child))){user_task_discard(child);goto done;}
+ 	notify_change("Running",domain);
+@@ -285,7 +290,14 @@ static int run_image(ipcbus_kcall*call,void*priv){
+ 	r=reply_writer(call,&w);
+ 	ipcbus_writer_fini(&w);
+ done:
+-	if(yielded)device_debug_yield_end();
++	if(yielded){
++		if(domain->warsaw_debug_yield){
++			domain->warsaw_debug_yield=false;
++			(void)efi_domain_unmap_device(domain,0xa600000,0xe000);
++			(void)efi_domain_unmap_device(domain,0xa6f8000,0x1000);
++		}
++		device_debug_yield_end();
++	}
+ 	if(r)log_warn("efi run %s: %s",path,strerror(r));
+ 	if(pin)task_put(pin);
+ 	notify_change("Run",domain);
 diff --git a/kernel/uefi/providers/block/services.c b/kernel/uefi/providers/block/services.c
 index 208dee55b..387bbc915 100644
 --- a/kernel/uefi/providers/block/services.c
@@ -333,10 +377,16 @@ index f0d4f7fb0..02ed40109 100644
  		/* SetVirtualAddressMap supplies addresses, not new firmware access
  		 * permissions. Windows omits protection reporting bits; UEFI2.11
 diff --git a/user/efi/main.c b/user/efi/main.c
-index 8a850406b..3129b5f35 100644
+index 8a850406b..64e821b57 100644
 --- a/user/efi/main.c
 +++ b/user/efi/main.c
-@@ -24,7 +24,7 @@ static void help(void){
+@@ -19,12 +19,12 @@ static void help(void){
+ 	puts("       efi info ID");
+ 	puts("       efi destroy ID");
+ 	puts("       efi terminate ID");
+-	puts("       efi run [--runtime ID] FILE [ARG...]");
++	puts("       efi run [--runtime ID] [--debug-yield] FILE [ARG...]");
+ 	puts("\nManage EFI execution domains and run native EFI applications.");
  	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
  	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
  	puts("  -H, --handoff MODE   kexec (default) or vm; VM requires owned EL2");
@@ -345,3 +395,29 @@ index 8a850406b..3129b5f35 100644
  	puts("  -t, --timeout MS     maximum VM lifetime after EBS (default 300000)");
  	puts("                         native runs trusted firmware at EL1 on CPU0");
  	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
+@@ -154,6 +154,7 @@ static int create(int fd,int argc,char**argv){
+ static int run(int fd,int argc,char**argv){
+ 	static const struct option options[]={
+ 		{"runtime",required_argument,NULL,'r'},
++		{"debug-yield",no_argument,NULL,'y'},
+ 		{"help",no_argument,NULL,'h'},
+ 		{0,0,0,0},
+ 	};
+@@ -162,12 +163,16 @@ static int run(int fd,int argc,char**argv){
+ 	if(!request)return -1;
+ 	request->id=1;
+ 	optind=1;
+-	while((option=getopt_long(argc,argv,"+r:h",options,NULL))!=-1){
++	while((option=getopt_long(argc,argv,"+r:yh",options,NULL))!=-1){
+ 		if(option=='h'){
+ 			help();
+ 			result=0;
+ 			goto done;
+ 		}
++		if(option=='y'){
++			request->debug_yield=1;
++			continue;
++		}
+ 		if(option!='r'||!number(optarg,&request->id)){
+ 			errno=EINVAL;
+ 			goto done;

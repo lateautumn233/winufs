@@ -1,21 +1,53 @@
 diff --git a/include/kernel/soc/watchdog.h b/include/kernel/soc/watchdog.h
-index b9ef0ec21..45ec8d4e1 100644
+index b9ef0ec21..2f226307d 100644
 --- a/include/kernel/soc/watchdog.h
 +++ b/include/kernel/soc/watchdog.h
-@@ -35,6 +35,8 @@ typedef enum watchdog_reboot_operation{
+@@ -35,6 +35,10 @@ typedef enum watchdog_reboot_operation{
  
  extern watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags);
  
 +extern void watchdog_p0_probe_begin(void);
++extern void watchdog_p0_usb_begin(void);
++extern uint32_t p0_watchdog_run;
 +
  struct watchdog_ops{
  	int(*start)(watchdog_device*wd);
  	int(*stop)(watchdog_device*wd);
 diff --git a/kernel/drivers/watchdog/core.c b/kernel/drivers/watchdog/core.c
-index dd14ad2c8..d36725c0e 100644
+index dd14ad2c8..b0cda5bfd 100644
 --- a/kernel/drivers/watchdog/core.c
 +++ b/kernel/drivers/watchdog/core.c
-@@ -307,12 +307,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
+@@ -21,6 +21,17 @@
+ #include<kernel/tty/serial.h>
+ #include<platform.h>
+ 
++#include<kernel/time/timer.h>
++
++/* USB debug yield disconnects ADB before the EFI image starts. Bound the
++ * diagnostic run even if the loader never reaches ExitBootServices. */
++static uint64_t p0_usb_deadline;
++void watchdog_p0_usb_begin(void){
++	if(!p0_watchdog_run)return;
++	log_warn("P0 run %u: USB debug yield requested",p0_watchdog_run);
++	__atomic_store_n(&p0_usb_deadline,timer_read_milliseconds()+35000,__ATOMIC_RELEASE);
++}
++
+ static spinlock watchdog_lock=spinlock_initiator;
+ static watchdog_device*watchdogs;
+ static spinlock pretimeout_lock=spinlock_initiator;
+@@ -254,6 +265,11 @@ static int watchdog_supervisor(void*arg){
+ 			log_print(LOG_WARNING,line);
+ 			break;
+ 		}
++		uint64_t deadline=__atomic_load_n(&p0_usb_deadline,__ATOMIC_ACQUIRE);
++		if(deadline&&timer_read_milliseconds()>=deadline&&!strcmp(wd->name,"gunyah-wdt")){
++			log_warn("P0 run %u: USB probe timed out",p0_watchdog_run);
++			break;
++		}
+ 		unsigned stalled=ticks?watchdog_stalled_cpu(ticks):UINT_MAX;
+ 		if(stalled!=UINT_MAX){
+ 			if(missing!=stalled){
+@@ -307,12 +323,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
   * task is frozen by now, the supervisor between pings, so the lock is free
   * and is not taken.
   */
@@ -41,8 +73,28 @@ index dd14ad2c8..d36725c0e 100644
  	if(!wd->ops->stop)return ENOTSUP;
  	if((r=wd->ops->stop(wd))!=0)return r;
  	wd->running=false;
+diff --git a/kernel/kexec/devices/debug-yield.c b/kernel/kexec/devices/debug-yield.c
+index 37645ccf7..d13a6522f 100644
+--- a/kernel/kexec/devices/debug-yield.c
++++ b/kernel/kexec/devices/debug-yield.c
+@@ -3,6 +3,7 @@
+ #define TAG "debug-yield"
+ #include"device-handoff-private.h"
+ #include<kernel/core/log.h>
++#include<kernel/soc/watchdog.h>
+ 
+ static mutex yield_lock=mutex_initiator("device-debug-yield");
+ static device_debug_yield*yield_hooks;
+@@ -41,6 +42,7 @@ int device_debug_yield_unregister(device_debug_yield*hook){
+ }
+ 
+ size_t device_debug_yield_begin(void){
++	watchdog_p0_usb_begin();
+ 	size_t count=0;
+ 	mutex_lock_uninterruptible(&yield_lock);
+ 	for(device_debug_yield*hook=yield_hooks;hook;hook=hook->next){
 diff --git a/kernel/uefi/execution/boot-exit-backend.c b/kernel/uefi/execution/boot-exit-backend.c
-index e00d3cd6a..21546d3b0 100644
+index e00d3cd6a..731fc7287 100644
 --- a/kernel/uefi/execution/boot-exit-backend.c
 +++ b/kernel/uefi/execution/boot-exit-backend.c
 @@ -7,6 +7,15 @@
@@ -52,7 +104,7 @@ index e00d3cd6a..21546d3b0 100644
 +#include<kernel/core/cmdline.h>
 +#include<kernel/soc/watchdog.h>
 +
-+static uint32_t p0_watchdog_run;
++uint32_t p0_watchdog_run;
 +REGISTER_CMDLINE(p0_watchdog_run){
 +	.key="p0_watchdog_run=",.type=cmd_cb_unsigned,
 +	.target.ptr=&p0_watchdog_run,.val_len=sizeof(p0_watchdog_run),

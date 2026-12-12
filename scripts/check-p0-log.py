@@ -14,10 +14,11 @@ def check(data, run):
         return "No kexec boundary", 1
     marker = b"P0 run %d: EFI commit before device stop" % run
     lines = [line for line in boot.splitlines() if b"prev:" not in line]
-    start = next((i for i, line in enumerate(lines) if line.endswith(marker)), None)
+    usb = b"P0 run %d: USB debug yield requested" % run
+    start = next((i for i, line in enumerate(lines) if line.endswith((marker, usb))), None)
     if start is None:
-        return "No matching EFI commit marker (stale or incomplete log)", 1
-    events = [marker.decode()]
+        return "No matching P0 marker (stale or incomplete log)", 1
+    events = [(usb if lines[start].endswith(usb) else marker).decode()]
     for line in lines[start + 1:]:
         if b"P0 run " in line and b"P0 run %d: " % run not in line:
             break
@@ -26,7 +27,10 @@ def check(data, run):
             break
         event = re.search(
             rb"P0 probe: Gunyah watchdog left armed \([0-9]+ s\)$|"
-            rb"P0 run [0-9]+: device stop complete$|"
+            rb"P0 run [0-9]+: (?:EFI commit before device stop|device stop complete|USB probe timed out)$|"
+            rb"Warsaw DBG2\[[0-9]+\] [0-9a-f:]+ [^ ]+ base=0x[0-9a-f]+ OEM=[0-9]+$|"
+            rb"KDNET DWC3 (?:map failed: [0-9]+|core and QSCRATCH mapped)$|"
+            rb"boot debugger: [^ ]+ yielded to the EFI image$|"
             rb"EFI Runtime [0-9]+ handoff: (?:stopped [0-9]+ DMA producers and "
             rb"[0-9]+ secondary CPUs|runtime services activated, ExitBootServices took [0-9]+ms)$",
             line)
