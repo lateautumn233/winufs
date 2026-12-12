@@ -23,5 +23,6 @@
 | I15 | P0 | 經 userdata 載入時新版 KeyMint 韌體是否滿足無持久化寫入的條件 | 核對目前槽位的韌體清單、實際載入版本及 S2D 策略。資料不足時不宣告 volatile，UFS 命令審計無法涵蓋安全世界的 RPMB 行為 |
 | I16 | P0 | 能否在 AuxOS 以 RAM 副本提供 EFI 磁碟 | 核對 tmpfs 容量、RAM 副本摘要、loop 後端、ESP 與交接前的 DMA 狀態 |
 | I17 | P0 | bootaa64.efi 回報 BlInitializeLibrary failed 0xc0000001 | 記錄 EFI 記憶體描述符數量及服務錯誤，核對修正前後能否載入 BCD 和 WIM |
+| I18 | P0 | EFI 執行後 USB 消失，畫面停留首屏 | 取回同次開機的 DMA 停止、CPU_OFF、Runtime 交接紀錄，區分交接失敗、Windows 核心停滯與顯示未更新 |
 
 每個問題關閉時記錄重現條件、硬體或 VM、提交、日誌、映像識別、錯誤碼和複驗結果。

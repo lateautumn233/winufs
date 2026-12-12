@@ -46,6 +46,12 @@ Linux 主機執行 `scripts/build-p0-copy.sh --test`，使用 Warsaw 建置的 l
 
 1. 在 Linux 主機執行 `scripts/build-warsaw-p0.sh /path/to/adbkey.pub`。傳入 USB 直連開發機的 ADB 公鑰，勿複製私鑰。需要本機 `~/kexec`、已初始化的依賴和對應的 kexec-lkm 產物。腳本在全新 `out/warsaw` 中套用補丁並建置 `build-p0`，不執行 kexec。
 2. 切換前確認實機授權及 DroidVM 已停止。使用 Warsaw 唯讀 UFS 設定，保留 Gunyah watchdog 接管。Windows 直連 AuxiliaryOS USB 時保留本機 ADB，避免經 USBIP 重新綁定。先核對機型、序號及可用 RAM，至少預留兩份鏡像與 EFI 執行空間。
+   第四次測試的 Linux 載入參數如下。此命令僅載入，切換仍須另外核實授權、DroidVM 停止狀態、記憶體掃描、SMMU 和 mtdoops。低碎片配置捨棄部分可用 RAM，實際容量隨 Android 狀態改變。
+
+   ```sh
+   AUXBUILD=build-p0 RECLAIM=0 MODARGS="wdt_bite_ms=40000 full_mem_min_pages=8192" PANIC=10 AUXARGS="arm_smmu.handoff=1 efi_trace_errors" out/warsaw/scripts/kexec-run.sh auxos
+   ```
+
 3. 在 Windows 開發機的 `D:\winufs\p0` 執行以下命令。腳本核對主機摘要、AuxOS 身分、root 和 tmpfs，傳送到獨立私有目錄，回讀驗證後只建立唯讀 loop。
 
 ```powershell
@@ -62,6 +68,8 @@ efi create --pages 4096 --execution native --handoff kexec --boot-disk loop0
 efi info 2
 efi run --runtime 2 /mnt/esp/EFI/Boot/bootaa64.efi
 ```
+
+手機 USB 在交接時可能消失。AuxOS 的 `watchdog_handoff_stop` 也會停止監看計時器，需預留實體電源鍵恢復手段。Android 恢復後唯讀擷取 `/data/vendor/diag/last_kmsg` 和 `last_hyplog`，確認識別碼、時間和本次 EFI 映射吻合。USB 斷開不足以證明 Windows 啟動。
 
 ## 開發主機離線製作
 

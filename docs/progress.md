@@ -8,6 +8,7 @@
 - 第一次記憶體掃描有 8913 段，截為 3000 段後仍超過 AuxOS 實體映射容量並 panic。第二次可進入 AuxOS，Windows ADB 未授權，監看計時器重置手機。
 - 第三次使用開發機 ADB 公鑰與 Gunyah watchdog supervisor。確認唯讀防護在 UFS 探測前啟用，辨識 6 個 LU。未掛載 userdata。Windows USB 直傳 1138753536 位元組至 tmpfs，耗時 50.963 秒。`p0-copy` 回讀 SHA-256 一致，唯讀 loop0 和 FAT32 loop01 掛載成功。
 - EFI Runtime 2 使用 native、4096 頁、kexec，僅選 loop0。ACPI 產生 36 個物件，bootaa64.efi 回報 I17。未證明 ExitBootServices 或 WinPE，回到 Android 後繼續診斷。無實體分割區表變更。
+- 第四次使用提交 `6f41e8c` 的 EFI 映射診斷，限制 Linux 移交的連續區段並停用零碎頁回收。切換前掃描 9597 MiB、72 段，AuxOS tmpfs 顯示 8.9 GiB。Windows 腳本重傳同一份映像，回讀成功。EFI 首份映射為 216 個區段、376 個描述符，Runtime 2 的頁數由 4096 增至 268403、288271，這次未再看到 I17。約 15 秒後 USB 消失，實機畫面停在類似 BIOS 的第一屏。仍缺 Windows 啟動證據。
 
 ## 2026-12-13　指定 Windows 開發機
 
@@ -54,7 +55,7 @@
 | 階段 | 狀態 | 尚未證明 |
 |---|---|---|
 | A0 AuxOS DE/CE/F2FS 只讀 | 舊版已完成 | 新版 I11 待複驗 |
-| P0 RAM WinPE | RAM ESP 已讀，I17 開放 | SM8750 實機 Windows EFI 交接 |
+| P0 RAM WinPE | EFI 已執行，I18 開放 | SM8750 實機 Windows EFI 交接 |
 | P1 Windows 唯讀 UFS | 待驗收 | `winufs.sys` 實機枚舉與 I/O |
 | P2 Windows 唯讀解密 F2FS | 待驗收 | Windows 端 keyring、ICE 和 DUN |
 | P3 winf2fs 受限讀寫 | 待驗收 | 授權介面與失效處理 |
