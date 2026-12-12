@@ -39,3 +39,14 @@ AuxOS 原生 DT 提供 UART 和 DWC3 的 DBG2 項。Warsaw 主埠為 `\\_SB_.URS
 分別核對 DWC3 交出、主機 `045E:064D` 枚舉、EEM 收發計數、kd.exe 印出的目標版本及暫存器。等待連線訊息或僅有網卡 Up 均不足以驗收。回到 Android 後使用 `python3 scripts/check-p0-log.py <編號> <kmsg 檔>` 核對本輪編號與階段。
 
 若 EEM 已枚舉而 RX 持續為零，下一步只追蹤該裝置的 USB Bulk IN 完成狀態和長度，與交接時間比對。若有傳輸完成但網卡未收包，核對 EEM 封裝。若無資料完成，檢查目標 DWC3 端點與 DMA 事件。僅憑網卡計數不能判定手機有沒有送出 USB 資料。
+
+## 主機 USB 傳輸統計
+
+在 Windows 11 x64 開發機的系統管理員 x64 Native Tools Command Prompt 編譯及執行。先確認手機實體路徑仍是 PCI 00:14.0 下 USB(2)#USB(4)，對照同一時間的 usbipd 裝置身分。換孔需調整程式中的路徑。於 RAM 驗證完畢後、啟動 EFI 之前開始取樣。
+
+```bat
+cl /EHsc /std:c++17 trace-warsaw-ucx.cpp
+trace-warsaw-ucx.exe 119 > ucx.txt
+```
+
+工具使用 UCX 即時 ETW，開啟 Default、Rundown 和 HeadersBusTrace，在記憶體依控制器、埠路徑和 Bulk pipe 篩選。沒有啟用 payload 或寫入 ETL。每筆依序記錄 Windows FILETIME 毫秒、端點、送出或完成、USBD 狀態和位元組數。只統計 045E:064D 各段，排除相同連接埠先後出現的 AuxOS 和 Android。確認結尾 stop、lost 和 buffersLost 為零。若中途強制關閉，使用 `logman stop WinufsWarsawUCX -ets` 停止本工具的工作階段。
