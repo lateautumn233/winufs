@@ -13,6 +13,22 @@ int main(void) {
     UKE_UFSHCI_UTRD utrd;
     UKE_UFS_DECODED_RESULT decoded;
 
+    CHECK(Sm8750Supported(0x400u, 0x60010000u, UFS_CAP_MCQ | 31u));
+    CHECK(!Sm8750Supported(0x400u, 0x60010000u, UFS_CAP_LEGACY_REMOVED | 31u));
+    CHECK(!Sm8750Supported(0x400u, 0x60010000u, 15u));
+    CHECK(!Sm8750Supported(0x400u, 0x50010000u, 31u));
+    CHECK(!Sm8750Supported(0x310u, 0x60010000u, 31u));
+    CHECK(Sm8750CoreClock(0xFFFFFFFFu) == 0xF193FEFFu);
+    CHECK(Sm8750Gear(5, 0x50, 5, 5) == 5);
+    CHECK(Sm8750Gear(5, 0x50, 5, 4) == 4);
+    CHECK(Sm8750Gear(5, 0x40, 5, 5) == 4);
+    CHECK(Sm8750Gear(5, 0x50, 3, 5) == 3);
+    CHECK(Sm8750Gear(5, 0, 5, 5) == 3);
+    CHECK(Sm8750Gear(5, 0x50, 0, 5) == 0);
+    CHECK(Sm8750Lanes(2, 2, 2) == 2);
+    CHECK(Sm8750Lanes(2, 1, 2) == 1);
+    CHECK(Sm8750Lanes(2, 2, 0) == 0);
+
     /* 1. Verify JESD223 structure sizes and slot geometry */
     CHECK(sizeof(UKE_UFSHCI_UTRD) == 32u);
     CHECK(sizeof(UKE_UFSHCI_PRDT_ENTRY) == 16u);

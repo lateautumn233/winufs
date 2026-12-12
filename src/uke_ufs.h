@@ -36,7 +36,7 @@ FORCEINLINE VOID UkeUfsMemBarrier(VOID) {
 
 #include "uke_ufs_hw.h"
 #include "uke_ufs_codec.h"
-#include "../../common/tier0_hdr/uke_ufs_rpmb_if.h"
+#include "../include/uke_ufs_rpmb_if.h"
 
 #ifdef __cplusplus
 extern "C" {

@@ -39,15 +39,7 @@ extern "C" {
 #define UFS_REG_UICCMDARG2 0x98u
 #define UFS_REG_UICCMDARG3 0x9Cu
 
-/* Qualcomm SM7675 vendor UFSHCI MMIO offsets within 0x3000 window */
-#define UFS_QCOM_REG_SYS1CLK_1US   0x00C0u
-#define UFS_QCOM_REG_VS_CTRL       0x00C4u
-#define UFS_QCOM_REG_UFS_CFG1      0x00D8u
-
-#define UFS_SM7675_SYS1CLK_1US_VAL 0x00000193u /* 403, verified in UFSDxe.efi and hs-g3-rateb-54 */
-#define UFS_QCOM_CFG1_QUNIPRO_SEL  0x00000001u /* Bit0 QUNIPRO_SEL must stay set per UFSDxe/ufs-qcom */
-#define UFS_QCOM_CFG1_G4_SEL       0x00000020u /* Clear bit5 G4_SEL; never overwrite with 0x01312D00 */
-#define UFS_SM7675_BAR_MIN_LEN     0x00003000u
+#include "platform/sm8750.h"
 
 /* Interrupt status & enable bits */
 #define UFS_IS_UTRCS   (1u << 0)

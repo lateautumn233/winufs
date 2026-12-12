@@ -23,7 +23,8 @@ static BOOLEAN UkeUfsMapRange(
     }
     for (i = 0; i < count; ++i) {
         ACCESS_RANGE r = (*ConfigInfo->AccessRanges)[i];
-        if (r.RangeInMemory && r.RangeLength >= UFS_SM7675_BAR_MIN_LEN && r.RangeStart.QuadPart != 0) {
+        if (r.RangeInMemory && r.RangeLength >= SM8750_BAR_MIN &&
+            r.RangeStart.QuadPart == SM8750_UFS_BASE) {
             PVOID mapped = StorPortGetDeviceBase(
                 Ext,
                 ConfigInfo->AdapterInterfaceType,
@@ -35,7 +36,14 @@ static BOOLEAN UkeUfsMapRange(
             if (mapped != NULL) {
                 Ext->MmioBase = mapped;
                 Ext->MmioLength = r.RangeLength;
-                return TRUE;
+                if (Sm8750Supported(UkeUfsRegRead(Ext, UFS_REG_VER),
+                                    UkeUfsRegRead(Ext, UFS_QCOM_REG_HW_VERSION),
+                                    UkeUfsRegRead(Ext, UFS_REG_CAP))) {
+                    return TRUE;
+                }
+                StorPortFreeDeviceBase(Ext, mapped);
+                Ext->MmioBase = NULL;
+                Ext->MmioLength = 0u;
             }
         }
     }

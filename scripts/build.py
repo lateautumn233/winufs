@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Build and offline-verify UKE clean-room SM7675 UFS StorPort miniport and driver package."""
+"""Build and offline-verify WinUFS SM8750 UFS StorPort miniport and driver package."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--no-catalog', action='store_true', help='Check signability without generating a catalog')
 args = parser.parse_args()
@@ -84,7 +84,7 @@ env_arm64['INCLUDE'] = os.pathsep.join([
     str(SDK / f'Include/{VERSION}/ucrt'),
 ])
 env_arm64['LIB'] = str(WDK_ARM64 / f'Lib/{VERSION}/km/ARM64')
-sys_unsigned = OUT_ARM64 / 'uke_ufs_unsigned.sys'
+sys_unsigned = OUT_ARM64 / 'winufs_unsigned.sys'
 run_step(
     [
         str(VC / 'bin/Hostx64/arm64/cl.exe'),
@@ -118,10 +118,10 @@ assert imported_dlls == ['storport.sys'], f'Non-Storport imports found: {importe
 print('IMPORTS_VERIFIED:', imported_dlls)
 
 # 3. Package layout + InfVerif + Inf2Cat verification
-pkg_sys = OUT_PKG / 'uke_ufs.sys'
-pkg_inf = OUT_PKG / 'uke_ufs.inf'
+pkg_sys = OUT_PKG / 'winufs.sys'
+pkg_inf = OUT_PKG / 'winufs.inf'
 shutil.copy2(sys_unsigned, pkg_sys)
-shutil.copy2(ROOT / 'uke_ufs.inf', pkg_inf)
+shutil.copy2(ROOT / 'packaging/winufs.inf', pkg_inf)
 
 infverif = WDK_X64 / f'tools/{VERSION}/x64/infverif.exe'
 infverif_out = run_step([str(infverif), '/v', str(pkg_inf)], OUT_PKG, os.environ.copy(), OUT_PKG / 'infverif.log')
@@ -132,9 +132,9 @@ run_step(
     [str(inf2cat), f'/driver:{OUT_PKG}', '/os:10_VB_ARM64', *catalog_args],
     OUT_PKG, os.environ.copy(), OUT_PKG / 'inf2cat.log'
 )
-pkg_cat = OUT_PKG / 'uke_ufs.cat'
+pkg_cat = OUT_PKG / 'winufs.cat'
 if not args.no_catalog:
-    assert pkg_cat.stat().st_size > 0, 'Inf2Cat did not produce a non-empty uke_ufs.cat'
+    assert pkg_cat.stat().st_size > 0, 'Inf2Cat did not produce a non-empty winufs.cat'
 
 manifest = {
     'status': 'OFFLINE BUILT & VERIFIED; PHYSICAL TEST DEFERRED',

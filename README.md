@@ -1,39 +1,41 @@
-# uke-ufs
+# WinUFS
 
-**Status:** `ACCEPTED`  
-**License:** MIT  
-**Role:** UFS StorPort miniport  
-**Device IDs:** `ACPI\UKE0001`, `ACPI\QCOM24A5`
+SM8750 (Warsaw) Windows ARM64 StorPort miniport，基於 MIT 授權的 uke-ufs。
+目前為唯讀實機驗證版。尚未完成 Windows 裝置測試、CAT 簽章或開機驗證。
+一般 LUN 的寫入視窗強制關閉，不能用於可寫系統磁碟或休眠。
 
-## Verification
+## 目錄
 
-v1.0.0.5: Fixed DIRQL `UkeUfsInterrupt` W1C ordering (`UFS_REG_IS` cleared with full `__dsb(_ARM64_BARRIER_SY)` barrier before sampling `UFS_REG_UTRLDBR`, plus bounded drain loop), added `StorPortSynchronizeAccess` slot synchronization across `HwStorStartIo`/`Abort`/`ResetLun`/`ResetBus`, and moved slot release after response decode; live-verified on Pad 7 under concurrent 4-worker random 4K/64K write/flush/read + DVFS stress with 0 Event ID 129/153 stalls. Builds cleanly on v1.0.0.4 boot-drive & dump-mode compliance, strictly read-only WLUN `0xC4` RPMB bridge (`"UKERPMB0"`), and surgical GPT-metadata-only A/B slot switch (`"UKEGPT00"`).
+- `src/` 包含 StorPort、UFSHCI、UPIU 編解碼與控制器初始化。
+- `src/platform/sm8750.h` 集中定義平台資源和協商規則。
+- `include/` 保留上游共用 RPMB 介面。
+- `tests/` 包含可在主機執行的 C 測試。
+- `packaging/` 存放 ARM64 INF，`scripts/` 存放 Windows 建置腳本。
+- `out/` 存放本機產物，Git 忽略此目錄。
 
-## 休眠与写保护
+## Linux
 
-v1.0.0.6 向 Storport 注册 dump pointers 能力，并在普通 miniport 与休眠 miniport 之间传递带版本的配置快照。休眠路径使用单槽同步完成 SCSI 请求，使用控制器支持的 DMA 地址宽度，并校验描述符、响应及实际传输长度。
-
-安装默认值为 `ReadOnlyMode=1`。启用写入时，LUN 0 必须报告 4096 字节逻辑块，配置的闭区间必须位于 `32455424..61949946`。普通 I/O、休眠 I/O、UNMAP 和 GPT IOCTL 共用写窗口。原本绕过此窗口的 GPT 元数据写入将返回拒绝。RPMB 保留只读请求。
-
-`Parameters\Device\AutoHibern8IdleMs` 默认 150 ms，设为 0 可关闭。只有声明 Auto-Hibern8 支持的控制器才会写入 AHIT。休眠写入、控制器初始化和停机阶段关闭 AHIT。
-
-## Build
-
-Prerequisites: MSVC 14.51, WDK/SDK 10.0.26100, Python 3.11+.
-
-```powershell
-$env:UKE_MSVC_DIR = "C:\path\to\VC\Tools\MSVC\14.51.36231"
-$env:UKE_WDK_ROOT = "C:\path\to\wdk-toolchain"
-$env:UKE_SDK_DIR  = "C:\Program Files (x86)\Windows Kits\10"  # optional
-python build.py
+```sh
+make test
+make driver
 ```
 
-Outputs: `out/x64` (host tests), `out/arm64` (driver), `out/pkg` (INF/CAT).
+測試只需 C11 編譯器。交叉編譯使用 LLVM 21 與 ARM64 WDK。
+預設讀取本機 `~/crosvm/win3d/.cache/kmd/sdk-*-arm64`。
+可指定 `make driver SDK=/path/to/sdk`，目錄需包含 Include、Lib、sdk-version 和
+供 Clang 使用的大小寫相容 vfs-overlay.json。產物為未簽章的
+`out/arm64/winufs.sys`，建置會檢查匯入表只有 storport.sys。
 
-## Scope
+## Windows
 
-SM7675 UFS host controller miniport used as the Windows boot storage path.
+沿用上游 MSVC 14.51、WDK/SDK 10.0.26100.0 和 Python 3.11 以上的流程。
+設定 UKE_MSVC_DIR 指向 MSVC 工具集，UKE_WDK_ROOT 需含
+microsoft.windows.wdk.arm64/c 與 microsoft.windows.wdk.x64/c。
+UKE_SDK_DIR 預設為 Windows Kits 的 10 目錄。
 
-## 中文摘要
+```powershell
+python scripts/build.py
+```
 
-SM7675 UFS 主机控制器 miniport，Windows 启动存储路径。
+打包輸出位於 `out/pkg/`。實機使用前需核對 ACPI 資源並完成驅動包簽章。
+詳見 [平台交接和驗證](docs/sm8750.md)。
