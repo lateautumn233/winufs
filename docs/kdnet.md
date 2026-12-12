@@ -50,3 +50,7 @@ trace-warsaw-ucx.exe 119 > ucx.txt
 ```
 
 工具使用 UCX 即時 ETW，開啟 Default、Rundown 和 HeadersBusTrace，在記憶體依控制器、埠路徑和 Bulk pipe 篩選。沒有啟用 payload 或寫入 ETL。每筆依序記錄 Windows FILETIME 毫秒、端點、送出或完成、USBD 狀態和位元組數。只統計 045E:064D 各段，排除相同連接埠先後出現的 AuxOS 和 Android。確認結尾 stop、lost 和 buffersLost 為零。若中途強制關閉，使用 `logman stop WinufsWarsawUCX -ets` 停止本工具的工作階段。
+
+## 裝置端取樣
+
+診斷補丁的 Gunyah 看門狗監督執行緒每秒嘗試一次非阻塞取樣，限已交出的 Warsaw 主控制器。在 EFI 交接凍結監督執行緒後取樣結束。搜尋本輪 kmsg 的 `P0 DWC3` 行。欄位 `sts`、`eps`、`events` 對應 DSTS、DALEPENA 和 GEVNTCOUNT0 待處理位元組數。`out` 和 `in` 對應實體端點 2、3 的 DEPCMD，分別對照 USB 0x01 與 0x81。除 events 外皆為十六進位。取樣不會清除事件或寫入端點，單次讀數也無法證明傳輸已完成。

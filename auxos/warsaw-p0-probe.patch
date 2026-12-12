@@ -1,20 +1,62 @@
+diff --git a/include/kernel/core/device-handoff.h b/include/kernel/core/device-handoff.h
+index b9df0bd76..1cdecd53f 100644
+--- a/include/kernel/core/device-handoff.h
++++ b/include/kernel/core/device-handoff.h
+@@ -113,6 +113,7 @@ typedef struct device_debug_yield device_debug_yield;
+ struct device_debug_yield{
+ 	const char*name;
+ 	int(*yield)(device_debug_yield*hook);
++	void(*sample)(device_debug_yield*hook);
+ 	void(*restore)(device_debug_yield*hook);
+ 	device_debug_yield*next;
+ 	bool registered;
 diff --git a/include/kernel/soc/watchdog.h b/include/kernel/soc/watchdog.h
-index b9ef0ec21..2f226307d 100644
+index b9ef0ec21..ab1394be8 100644
 --- a/include/kernel/soc/watchdog.h
 +++ b/include/kernel/soc/watchdog.h
-@@ -35,6 +35,10 @@ typedef enum watchdog_reboot_operation{
+@@ -35,6 +35,11 @@ typedef enum watchdog_reboot_operation{
  
  extern watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags);
  
 +extern void watchdog_p0_probe_begin(void);
++extern void watchdog_p0_usb_sample(void);
 +extern void watchdog_p0_usb_begin(void);
 +extern uint32_t p0_watchdog_run;
 +
  struct watchdog_ops{
  	int(*start)(watchdog_device*wd);
  	int(*stop)(watchdog_device*wd);
+diff --git a/kernel/drivers/usb/dwc3/dwc3-host/core.c b/kernel/drivers/usb/dwc3/dwc3-host/core.c
+index 38c94a1b1..3d10fbaa9 100644
+--- a/kernel/drivers/usb/dwc3/dwc3-host/core.c
++++ b/kernel/drivers/usb/dwc3/dwc3-host/core.c
+@@ -760,10 +760,24 @@ static void dwc3_host_debug_restore(device_debug_yield*hook){
+ 	if(r)dev_warn(host->dev,"cannot bring DWC3 back after the boot debugger: %s",strerror(r));
+ }
+ 
++/* Only sample status and command registers. Never acknowledge events,
++ * issue commands, or inspect firmware transfer buffers. */
++static void dwc3_host_p0_sample(device_debug_yield*hook){
++	dwc3_host*host=container_of(hook,dwc3_host,debug_yield);
++	if(strcmp(hook->name,"dwc3@a600000")||host->length<0xc840U)return;
++	uint8_t*b=host->base;
++	/* DSTS, DALEPENA, GEVNTCOUNT0 and physical EP2/3 DEPCMD. */
++	log_info("P0 DWC3 sts=%x eps=%x events=%u out=%x in=%x",
++		mmio_read32(b+0xc70c),mmio_read32(b+0xc720),
++		mmio_read32(b+0xc40c)&0xfffcU,
++		mmio_read32(b+0xc82c),mmio_read32(b+0xc83c));
++}
++
+ int dwc3_host_debug_yield_register(dwc3_host*host){
+ 	host->debug_yield=(device_debug_yield){
+ 		.name=host->dev->id,
+ 		.yield=dwc3_host_debug_yield,
++		.sample=dwc3_host_p0_sample,
+ 		.restore=dwc3_host_debug_restore,
+ 	};
+ 	return device_debug_yield_register(&host->debug_yield);
 diff --git a/kernel/drivers/watchdog/core.c b/kernel/drivers/watchdog/core.c
-index dd14ad2c8..3884c4359 100644
+index dd14ad2c8..e1b1601fe 100644
 --- a/kernel/drivers/watchdog/core.c
 +++ b/kernel/drivers/watchdog/core.c
 @@ -21,6 +21,17 @@
@@ -35,7 +77,7 @@ index dd14ad2c8..3884c4359 100644
  static spinlock watchdog_lock=spinlock_initiator;
  static watchdog_device*watchdogs;
  static spinlock pretimeout_lock=spinlock_initiator;
-@@ -254,6 +265,11 @@ static int watchdog_supervisor(void*arg){
+@@ -254,6 +265,13 @@ static int watchdog_supervisor(void*arg){
  			log_print(LOG_WARNING,line);
  			break;
  		}
@@ -44,10 +86,12 @@ index dd14ad2c8..3884c4359 100644
 +			log_warn("P0 run %u: USB probe timed out",p0_watchdog_run);
 +			break;
 +		}
++		if(deadline&&wd->name&&!strcmp(wd->name,"gunyah-wdt"))
++			watchdog_p0_usb_sample();
  		unsigned stalled=ticks?watchdog_stalled_cpu(ticks):UINT_MAX;
  		if(stalled!=UINT_MAX){
  			if(missing!=stalled){
-@@ -307,12 +323,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
+@@ -307,12 +325,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
   * task is frozen by now, the supervisor between pings, so the lock is free
   * and is not taken.
   */
@@ -87,7 +131,7 @@ index 06b011ed6..6df851f4a 100644
  		.max_timeout=GUNYAH_WDT_MAX_TIMEOUT,
  	};
 diff --git a/kernel/kexec/devices/debug-yield.c b/kernel/kexec/devices/debug-yield.c
-index 37645ccf7..d13a6522f 100644
+index 37645ccf7..aaac511b2 100644
 --- a/kernel/kexec/devices/debug-yield.c
 +++ b/kernel/kexec/devices/debug-yield.c
 @@ -3,6 +3,7 @@
@@ -106,6 +150,20 @@ index 37645ccf7..d13a6522f 100644
  	size_t count=0;
  	mutex_lock_uninterruptible(&yield_lock);
  	for(device_debug_yield*hook=yield_hooks;hook;hook=hook->next){
+@@ -62,6 +64,13 @@ size_t device_debug_yield_begin(void){
+ 	return count;
+ }
+ 
++void watchdog_p0_usb_sample(void){
++	if(mutex_trylock(&yield_lock))return;
++	for(device_debug_yield*hook=yield_hooks;hook;hook=hook->next)
++		if(hook->yielded&&hook->sample)hook->sample(hook);
++	mutex_unlock(&yield_lock);
++}
++
+ static void restore_from(device_debug_yield*hook){
+ 	if(!hook)return;
+ 	restore_from(hook->next);
 diff --git a/kernel/uefi/execution/boot-exit-backend.c b/kernel/uefi/execution/boot-exit-backend.c
 index e00d3cd6a..731fc7287 100644
 --- a/kernel/uefi/execution/boot-exit-backend.c

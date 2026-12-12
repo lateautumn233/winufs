@@ -10,6 +10,8 @@
 - 第十一次 `1797107780` 開啟 bootmgr 和 winload 的 bootdebug，核心 debug 維持開啟。USB 交出約一秒後 EEM 已枚舉。95 秒期限未觸發，交接保留 30 秒看門狗。EFI 曾回報 busy 及未識別載入器，後續重試完成裝置停止和 Runtime 啟用，ExitBootServices 耗時 977 ms。主機 RX 仍為零，kd.exe 等待連線，未驗證 Windows 核心接管。
 - 第十二次 `1797108141` 另在兩個啟動項設定 `loadoptions EEM`。映像 SHA-256 為 `d805df334b5a948588a37e071e1d8de02b894205762caf93ae1a14219348dfdb`。主機在交出 USB 後約 2、37、70 秒枚舉 EEM，三段 RX 均為零。約 70 秒完成 EFI 交接，ExitBootServices 耗時 1000 ms，已記錄即將跳入 EL1。看門狗重啟後 Android ADB 恢復。
 - 第十三次 `1797108509` 沿用第十二次映像，僅在主機將 USBNet 10.0.26100.9818 的標頭格式暫設為 KDNET-EEM。已確認 480 Mbps、三次枚舉、所有取樣 RX 0，kd.exe 監聽 UDP 50005 仍等待連線。USB 交出後約 56 秒完成 EFI 交接，ExitBootServices 耗時 983 ms。確認 30 秒看門狗已保留，Android 開機完成、ADB 恢復，網卡設定已還原 Auto，偵錯器已停止。兩輪皆使用唯讀 RAM 磁碟，未改動手機分割區表。
+- 第十四次 `1797108953` 使用 `e7f5949` 的 UCX 工具。Android ADB 對照可見雙向非零完成。主機 Auto 模式下四段 045E:064D 各有兩筆 10240 位元組的 0x81 請求，皆到斷線才回報 0 位元組，狀態各為 c0000011 和 c0010000。0x01 共 343 筆成功，合計 50403 位元組。無 ETW 事件遺失。ExitBootServices 耗時 989 ms。尚無成功的 Bulk IN 完成可交給網卡。
+- 第十五次 `1797109180` 沿用第十二次 RAM 磁碟，加入 DWC3 取樣並暫設主機標頭格式 EEM (2)。119 秒 UCX 視窗只涵蓋首段與第二段部分時間。這兩段各成功完成 14 筆 OUT，未見成功 IN。95 筆裝置取樣中，啟用後的 94 筆均為 `eps=f events=0 out=20107 in=30106`。命令低位分別為 UpdateTransfer 和 StartTransfer，無法由最後命令推斷實際傳送量。第 96 秒監督執行緒停止餵狗，第 118 秒 EFI commit 再餵一次，ExitBootServices 耗時 986 ms。已確認 Android 開機、網卡還原 Auto、KD 監聽停止。兩次皆未改手機分割區表。
 
 ## 2026-12-13　P0 第五次實機交接
 
