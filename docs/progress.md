@@ -1,0 +1,61 @@
+# 驗證進度
+
+[主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
+
+## 2026-12-13　指定 Windows 開發機
+
+已指定 `user@debug-host` 的 `D:\winufs` 作為 Windows 開發目錄，詳見[開發機設定](offline.md#windows-開發機)。後續已確認可透過 SSH 使用 DISM。
+
+## 2026-12-13　P0 救援映像已暫存，尚未進入實機 WinPE
+
+- Windows 開發機在 `D:\winufs\p0` 使用 BYDJ PE V4.0.3-VI、ARM64 10.0.28000.1450、索引 1。ISO 提供 EFI、BCD 和 SDI，WIM 來自同套件的外部檔案。來源保持原樣。
+- I12 仍開放。DISM 移除內建 `storufs.inf` 回傳錯誤 50。重新唯讀掛載工作副本後確認 `storufs` Start=4、未注入 winufs、winload.efi 存在且 startnet.cmd 與專案一致。實際 PnP 綁定待驗。
+- 主機完成 GPT 和 FAT 檢查，回讀比對 EFI、BCD、SDI、WIM。Android 已存放 `/data/winufs/rescue.img`，長度 1138753536 位元組，重新計算 SHA-256 與主機一致。手機分割區表僅讀取，沒有變更。檔案 lsattr 未見 E，不能當作 DE 檔案驗收證據。
+- `scripts/build-p0-copy.sh --test` 通過 Linux tmpfs 全映像回讀、既有檔案保護、裝置檔拒絕、非 tmpfs 拒絕與摘要失敗清理。ARM64 工具已連結，附加工具的 initramfs 約 691 KiB。此為本機產物，尚未執行 kexec。
+- 查閱的 AuxOS HEAD 為 `6e7366f80`，既有 Warsaw 建置標記為 `4022c9c1d-dirty`。實機前應對齊建置版本，確認 I15，再複驗 I11、I16。I14 仍只有 RAM 內的日誌入口。
+
+## 2026-12-13　補充離線調試驗收
+
+新增[離線映像與日誌流程](offline.md)和 I12–I14。此項為驗收規劃，實際結果見上方 P0 紀錄。
+
+## 2026-12-13　AuxOS 只讀解密已完成
+
+`~/kexec/src/AuxiliaryOS` 檢查版本為 `wip/fbe-upstream` 的 `dded7bb93`。以下為原始碼變更。
+
+- `541492a09` 只讀掛載 Android DE，將 CE 延後到受信任使用者請求。
+- `a5d7ec9a4` 保留 CE 解鎖後的 Android inode 權限與 owner。
+- `d7c705f87` 透過安全數字介面取得 PIN。
+- `018bc3bd6` 修正 Weaver GP writable buffer 和回應驗證。
+- `2ab17c6f4` 限定 Weaver GP 呼叫的共享 RAM 與 DMA 同步。
+- `43f99ecb9` 保留 F2FS 讀取的 ICE key identity 和 inode。
+
+### 實機已驗收
+
+- UFS 使用 `qcom_ufs.readonly=1`，RO audit 多次顯示所有 LUN `WRITE=0`、`UNMAP=0`、`SYNC=0`。
+- metadata 和 DE `system/user0` 解密成功。
+- CE user0 經 Weaver、Synthetic Password、KeyMint、KeyStorage、ICE 和 fscrypt v2 解密成功。
+- `system_ce/0` 能列出明文項目，`data/com.android.settings` 可定位。
+- `system_ce/0/accounts_ce.db` 讀取內容為 `SQLite format 3`。
+- `auxlog-1212-220545/aux.log` 有 `magic_ok=1` 和 `continuation r=0`。`auxlog-1213-010304/aux.log` 可核對 LUN 0 至 5 的零寫入審計。
+
+主要日誌位於 `~/kexec/tmp/auxlog-1212-*` 和 `~/kexec/tmp/auxlog-1213-*`，包括 run `204849`、`211449`、`214145`、`215642` 和 `220545`。
+
+這些歷史探針結果未覆蓋新版常駐掛載與互動介面。此次查閱的 12 月 13 日日誌未找到新版 DE 掛載成功訊息，需補驗 I11。
+
+### 階段狀態
+
+| 階段 | 狀態 | 尚未證明 |
+|---|---|---|
+| A0 AuxOS DE/CE/F2FS 只讀 | 已完成 | 只證明 AuxOS 端 |
+| P0 RAM WinPE | 映像已暫存 | SM8750 實機 Windows EFI 交接 |
+| P1 Windows 唯讀 UFS | 待驗收 | `winufs.sys` 實機枚舉與 I/O |
+| P2 Windows 唯讀解密 F2FS | 待驗收 | Windows 端 keyring、ICE 和 DUN |
+| P3 winf2fs 受限讀寫 | 待驗收 | 授權介面與失效處理 |
+| P4 `/data/win.vhdx` 持久化 | 待驗收 | F2FS 一致性與重啟保留 |
+| P5 VHDX 開機 | 待驗收 | Windows 系統卷和跨重啟資料 |
+
+`~/Project/winufs` 的 `winufs` ARM64 交叉建置和 253 項主機測試不代表 P1 已通過。Windows 實機簽章、ACPI、DMA 和 UFS I/O 尚未驗證。
+
+### 既有 VM 參考
+
+`~/Project/kexec-win/docs/progress.md` 記錄 crosvm 的 EFI 交接。 `~/winf2fs/docs/vhdx-boot-plan.md` 記錄 VM 上的平鋪 WinPE。下一個 Warsaw 驗收點為 P0。

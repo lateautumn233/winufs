@@ -1,0 +1,26 @@
+# 開放問題
+
+[主計畫](plan.md) · [進度](progress.md) · [儲存設計](storage.md)
+
+歷史探針已通過，常駐掛載另行驗證。以下問題集中於 Windows 接管和持久化，未觀察到的風險不記作實機故障。
+
+| 編號 | 影響 | 待確認事項 | 關閉條件 |
+|---|---|---|---|
+| I01 | P0 | Warsaw 的 EFI 記憶體、ACPI、中斷和 ExitBootServices 是否可穩定啟動 RAM WinPE | 無 winufs 和不載入試驗驅動時可重複進入 WinPE |
+| I02 | P1 | 暫定 ACPI ID、403 MHz 時鐘、PHY、SMMU、DMA 和傳統佇列是否符合實機 | Windows 唯讀 UFS 通過枚舉、壓力、重置和拒絕寫入測試 |
+| I03 | P2 | AuxOS 結束、Windows HCE 重置後如何重建 ICE 和 fscrypt 讀取上下文 | Windows 可重新建立有效加密上下文並讀出與 AuxOS 相同摘要 |
+| I04 | P2、P4 | 目標檔案是否使用 DE，能否在 CE 鎖定時讀取 | 記錄實際策略並核對兩端摘要。若僅使用 metadata 加密，另列與 DE 目標的差異 |
+| I05 | P2 | F2FS inode、邏輯 block、DUN 和 ICE key identity 如何交接 | 隨機讀和檔案內容驗證通過，重置或映射失效時拒絕請求 |
+| I06 | P3 | 如何確保只有 `winf2fs` 可向 winufs 提交寫入 | 未授權、透傳、越界、過期映射和其他驅動請求均遭拒 |
+| I07 | P3、P4 | F2FS 區塊能否安全原地改寫，Flush/FUA 和 checkpoint 如何處理 | 隔離映像重啟後一致，否則維持唯讀 |
+| I08 | P4 | `/data/win.vhdx` 實際 fscrypt policy、映射穩定性和 VHDX 配置是否符合要求 | 重啟 RAM WinPE 後標記、映像和 F2FS 均一致 |
+| I09 | P5 | Windows 啟動期驅動能否在掛載系統卷前就緒 | 從目標 VHDX 開機，核對系統卷來源並跨重啟保留資料 |
+| I10 | P5 | Windows 交接後 AuxOS 是否已停止所有 UFS/F2FS I/O | 交接前後各自有請求審計，無 DMA 或未完成請求跨邊界 |
+| I11 | A0 複驗、P0、P4 | 新版 `/android-data` 在 CE 鎖定時能否穩定讀取 | 記錄版本、DE 就緒、測試檔摘要與零寫入審計，P0 需先完成此項 |
+| I12 | P0、P1、P4、P5 | 內建 `storufs` 殘留、被更新還原或搶先綁定 | 分別記錄 WIM 和 VHDX 的移除結果，驗證救援環境無接管、測試環境僅 winufs 接管。僅停用時保留移除待辦 |
+| I13 | P0、P1、P4 | 無網路下能否安裝簽章驅動並自動測試 | 核對目標索引、套件簽章、實際載入版本與測試結果，無須線上下載或人工輸入 |
+| I14 | P0–P5 | Windows 日誌能否跨暖重啟保留 | 從 Android 回收匹配本次識別碼的成功與中斷紀錄，檢查資料完整性及 UFS 零寫入要求 |
+| I15 | P0 | 新版 KeyMint 韌體是否滿足無持久化寫入的條件 | 核對目前槽位的韌體清單、實際載入版本及 S2D 策略。資料不足時不宣告 volatile，UFS 命令審計無法涵蓋安全世界的 RPMB 行為 |
+| I16 | P0 | 能否在 AuxOS 以 RAM 副本提供 EFI 磁碟 | 核對 tmpfs 容量、RAM 副本摘要、loop 後端、ESP 與交接前的 DMA 狀態 |
+
+每個問題關閉時記錄重現條件、硬體或 VM、提交、日誌、映像識別、錯誤碼和複驗結果。
