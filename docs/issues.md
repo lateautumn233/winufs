@@ -25,5 +25,6 @@
 | I17 | P0 | bootaa64.efi 回報 BlInitializeLibrary failed 0xc0000001 | 記錄 EFI 記憶體描述符數量及服務錯誤，核對修正前後能否載入 BCD 和 WIM |
 | I18 | P0 | EFI 執行後 USB 消失，畫面停留首屏 | 第五次已取得交接前紀錄。需驗證 EL1 跳轉後的載入器、Windows 核心和顯示狀態 |
 | I19 | P0 | initrd 有時落在 AuxOS 可用 RAM 之外 | 核對 Linux 載入位置與最終記憶體表，多次確認 initrd 可讀。ADB 補傳工具僅為暫時方案 |
+| I20 | P0 | KDNET USB-EEM 已枚舉，主機接收計數仍為零 | 分階段確認 EEM 收包、UDP 50005 與 KD 連線，記錄目標版本和 PC，區分 Boot Manager、Winload 與核心 |
 
 每個問題關閉時記錄重現條件、硬體或 VM、提交、日誌、映像識別、錯誤碼和複驗結果。

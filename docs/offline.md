@@ -77,9 +77,9 @@ efi run --runtime 2 /mnt/esp/EFI/Boot/bootaa64.efi
 
 使用獨立的新建置目錄，執行 `P0_PROBE=1 scripts/build-warsaw-p0.sh /path/to/adbkey.pub`，改選 `AUXBUILD=build-probe`。僅在同意中斷 Android 並自動重啟的單次測試中，於上述 AUXARGS 附加 `p0_watchdog_run=<唯一非零十進位 uint32>`。未指定編號時維持正常停止看門狗的行為。
 
-在指定 RAM loop 的 EFI kexec commit 階段，診斷補丁保留正在運行的 Gunyah 看門狗，最後餵狗一次。即使 Windows 正常啟動，也可能在約 15 秒後被重置。**禁止用於持久化或可寫磁碟測試。**
+[KDNET USB 偵錯](kdnet.md)使用獨立的 WinPE 副本。診斷版指定非零編號時，Gunyah 看門狗設定為 30 秒。若使用 USB debug yield，交出 USB 後 95 秒仍在 AuxOS 時，監控執行緒將停止餵狗。在指定 RAM loop 的 EFI kexec commit 階段會最後餵狗一次。即使 Windows 正常啟動，也可能被重置。**禁止用於持久化或可寫磁碟測試。**
 
-Android 恢復後，在主機私有目錄保存本次轉存，使用 `python3 scripts/check-p0-log.py <編號> <last_kmsg 路徑>`。工具只讀取最後一次 kexec 之後的對應標記，匹配成功只代表已進入 EFI commit。核對後續各行，勿從檔案修改時間或舊看門狗紀錄推斷啟動結果。
+Android 恢復後，在主機私有目錄保存本次轉存，使用 `python3 scripts/check-p0-log.py <編號> <last_kmsg 路徑>`。工具只讀取最後一次 kexec 之後的對應標記，匹配成功只代表本次 USB 交接請求或 EFI commit 有紀錄。核對後續各行，勿從檔案修改時間或舊看門狗紀錄推斷啟動結果。
 
 ## 開發主機離線製作
 

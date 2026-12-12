@@ -2,6 +2,14 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## 2026-12-13　P0 KDNET USB EEM
+
+- 使用[獨立偵錯映像](kdnet.md)，來源是 Windows 11 25H2 ARM64 v2 的 WinPE 索引 1。離線檢查 `kdnet.dll` 26100.7705、`kd_8003_5143.dll` 26100.7309、`winload.efi` 26100.8036。從提交後的 WIM 取出 SYSTEM，確認 storufs Start=4。原 BYDJ 副本保持原樣。
+- 第六次沒有可匹配的新日誌。第七次在 USB 交接前增加期限，取得 DWC3 停止逾時紀錄。第八次使用 `6bda573` 排空端點與事件後，成功交給 EFI。主機讀取裝置描述符失敗，AuxOS 回報 SID 0x40 的兩次 SMMU 轉譯故障。
+- 第九次 `1797106995` 使用 `e3ae8a0`，Windows 主機成功枚舉 `045E:064D`，取得 169.254.3.4/16。第十次 `1797107304` 使用 `153e0c4`，確認一致性屬性與重複交接修正，已無先前的 context 49 釋放錯誤。
+- 第十一次 `1797107780` 開啟 bootmgr 和 winload 的 bootdebug，核心 debug 維持開啟。USB 交出約一秒後 EEM 已枚舉。95 秒期限未觸發，交接保留 30 秒看門狗。EFI 曾回報 busy 及未識別載入器，後續重試完成裝置停止和 Runtime 啟用，ExitBootServices 耗時 977 ms。主機 RX 仍為零，kd.exe 等待連線，未驗證 Windows 核心接管。
+- 第十二次 `1797108141` 另在兩個啟動項設定 `loadoptions EEM`。映像 SHA-256 為 `d805df334b5a948588a37e071e1d8de02b894205762caf93ae1a14219348dfdb`。主機在交出 USB 後約 2、37、70 秒枚舉 EEM，三段 RX 均為零。約 70 秒完成 EFI 交接，ExitBootServices 耗時 1000 ms，已記錄即將跳入 EL1。看門狗重啟後 Android ADB 恢復。
+
 ## 2026-12-13　P0 第五次實機交接
 
 - 第四次手動重啟後，最新核心轉存時間 03:24:56 早於 03:34:49 的切換。核心與 Hypervisor 轉存分別與第二次測試的檔案完全相同，無法判定第四次交接狀態。

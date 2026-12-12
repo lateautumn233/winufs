@@ -14,7 +14,7 @@ index b9ef0ec21..2f226307d 100644
  	int(*start)(watchdog_device*wd);
  	int(*stop)(watchdog_device*wd);
 diff --git a/kernel/drivers/watchdog/core.c b/kernel/drivers/watchdog/core.c
-index dd14ad2c8..b0cda5bfd 100644
+index dd14ad2c8..3884c4359 100644
 --- a/kernel/drivers/watchdog/core.c
 +++ b/kernel/drivers/watchdog/core.c
 @@ -21,6 +21,17 @@
@@ -29,7 +29,7 @@ index dd14ad2c8..b0cda5bfd 100644
 +void watchdog_p0_usb_begin(void){
 +	if(!p0_watchdog_run)return;
 +	log_warn("P0 run %u: USB debug yield requested",p0_watchdog_run);
-+	__atomic_store_n(&p0_usb_deadline,timer_read_milliseconds()+35000,__ATOMIC_RELEASE);
++	__atomic_store_n(&p0_usb_deadline,timer_read_milliseconds()+95000,__ATOMIC_RELEASE);
 +}
 +
  static spinlock watchdog_lock=spinlock_initiator;
@@ -73,6 +73,19 @@ index dd14ad2c8..b0cda5bfd 100644
  	if(!wd->ops->stop)return ENOTSUP;
  	if((r=wd->ops->stop(wd))!=0)return r;
  	wd->running=false;
+diff --git a/kernel/drivers/watchdog/gunyah-wdt.c b/kernel/drivers/watchdog/gunyah-wdt.c
+index 06b011ed6..6df851f4a 100644
+--- a/kernel/drivers/watchdog/gunyah-wdt.c
++++ b/kernel/drivers/watchdog/gunyah-wdt.c
+@@ -185,7 +185,7 @@ int gunyah_watchdog_register(device*dev){
+ 		.name="gunyah-wdt",
+ 		.dev=dev,
+ 		.ops=&gunyah_wdt_ops,
+-		.timeout=GUNYAH_WDT_TIMEOUT,
++		.timeout=p0_watchdog_run?30U:GUNYAH_WDT_TIMEOUT,
+ 		.min_timeout=1,
+ 		.max_timeout=GUNYAH_WDT_MAX_TIMEOUT,
+ 	};
 diff --git a/kernel/kexec/devices/debug-yield.c b/kernel/kexec/devices/debug-yield.c
 index 37645ccf7..d13a6522f 100644
 --- a/kernel/kexec/devices/debug-yield.c
