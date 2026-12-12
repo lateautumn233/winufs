@@ -2,6 +2,14 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## 2026-12-13　P0 第五次實機交接
+
+- 第四次手動重啟後，最新核心轉存時間 03:24:56 早於 03:34:49 的切換。核心與 Hypervisor 轉存分別與第二次測試的檔案完全相同，無法判定第四次交接狀態。
+- 第五次使用診斷模式，編號 `1797104931`。切換前 9680 MiB、73 段，DroidVM 已停止。AuxOS 偵測到 initrd 在可用記憶體範圍外，改用直連 ADB 將 `p0-copy` 傳到私有 tmpfs。救援磁碟回讀通過，loop 和 ESP 均唯讀。UFS 探測前已啟用唯讀防護，未修改實體分割區表。
+- 首份 EFI 映射 218 段、371 個描述符。Runtime 2 辨識 bromine loader。181.107577 秒進入 EFI commit，181.116999 秒完成裝置停止，181.117408 秒確認停止 20 個 DMA 來源與 7 個次要 CPU。181.119861 秒啟用 Runtime Services，ExitBootServices 耗時 987 ms。181.120014 秒出現 `kexec-arm64: entering EL1`，地址截斷。這行由 AuxOS 在跳轉前寫入。
+- 保留 Gunyah 看門狗後手機自動重啟，Android ADB 恢復。03:53:00 核心轉存含本輪編號。主機私有紀錄 `out/p0/boot5-kmsg.log` 的 SHA-256 為 `f2bfdcada23f56c71731aa267d87a26d99961a6ada22b9bf40f48dd281348fac`。Hypervisor 檔案沒有編號，不能獨立用來判定 Windows 停止位置。
+- I18 尚未關閉。下一步需觀測 EL1 跳轉後的 Windows loader、Runtime 呼叫與核心入口。診斷模式會主動重啟，不能用來驗收 WinPE 桌面或持久化。
+
 ## 2026-12-13　Warsaw RAM EFI 實測
 
 - AuxOS 基線升至 `6e7366f80`，在隔離工作樹套用 [Warsaw 補丁](../auxos/warsaw-winpe.patch)。舊版 A0 成績保留。新版既有紀錄 `auxlog-1213-012524` 顯示 de-system 成功後開啟 `misc/vold/user_keys/de/0` 回傳 2。未證明目前的 DE 掛載，未啟用額外 KeyMint 查詢。
@@ -55,7 +63,7 @@
 | 階段 | 狀態 | 尚未證明 |
 |---|---|---|
 | A0 AuxOS DE/CE/F2FS 只讀 | 舊版已完成 | 新版 I11 待複驗 |
-| P0 RAM WinPE | EFI 已執行，I18 開放 | SM8750 實機 Windows EFI 交接 |
+| P0 RAM WinPE | 已到 EL1 跳轉前，I18 開放 | Windows 核心接手、WinPE 啟動和日誌 |
 | P1 Windows 唯讀 UFS | 待驗收 | `winufs.sys` 實機枚舉與 I/O |
 | P2 Windows 唯讀解密 F2FS | 待驗收 | Windows 端 keyring、ICE 和 DUN |
 | P3 winf2fs 受限讀寫 | 待驗收 | 授權介面與失效處理 |

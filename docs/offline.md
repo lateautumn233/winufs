@@ -58,6 +58,8 @@ Linux 主機執行 `scripts/build-p0-copy.sh --test`，使用 Warsaw 建置的 l
 .\stage-p0-ram.ps1 -Serial PHONE-SERIAL -Image .\rescue-7a558e2f.img -Sha256 7a558e2f2f104f4337586a819445d619e1d285323830e4d59a1b949f59951e0e
 ```
 
+若 AuxOS 出現 `initrd is outside available memory`，先確認 ADB 已授權。可從同一份建置複製 `out/p0/p0-copy` 到 Windows 開發目錄，核對工具摘要後加上 `-CopyTool .\p0-copy`。工具只放在該輪私有 tmpfs 目錄。
+
 4. 依輸出的實際名稱確認整顆 loop 和 ESP 的 RO 均為 1。以下僅為首次實測的裝置及 Runtime 編號。逐步核對，不使用預設 Runtime，禁止代入實體 UFS 裝置。
 
 ```sh
@@ -70,6 +72,14 @@ efi run --runtime 2 /mnt/esp/EFI/Boot/bootaa64.efi
 ```
 
 手機 USB 在交接時可能消失。AuxOS 的 `watchdog_handoff_stop` 也會停止監看計時器，需預留實體電源鍵恢復手段。Android 恢復後唯讀擷取 `/data/vendor/diag/last_kmsg` 和 `last_hyplog`，確認識別碼、時間和本次 EFI 映射吻合。USB 斷開不足以證明 Windows 啟動。
+
+### 僅供 P0 一次性交接診斷
+
+使用獨立的新建置目錄，執行 `P0_PROBE=1 scripts/build-warsaw-p0.sh /path/to/adbkey.pub`，改選 `AUXBUILD=build-probe`。僅在同意中斷 Android 並自動重啟的單次測試中，於上述 AUXARGS 附加 `p0_watchdog_run=<唯一非零十進位 uint32>`。未指定編號時維持正常停止看門狗的行為。
+
+在指定 RAM loop 的 EFI kexec commit 階段，診斷補丁保留正在運行的 Gunyah 看門狗，最後餵狗一次。即使 Windows 正常啟動，也可能在約 15 秒後被重置。**禁止用於持久化或可寫磁碟測試。**
+
+Android 恢復後，在主機私有目錄保存本次轉存，使用 `python3 scripts/check-p0-log.py <編號> <last_kmsg 路徑>`。工具只讀取最後一次 kexec 之後的對應標記，匹配成功只代表已進入 EFI commit。核對後續各行，勿從檔案修改時間或舊看門狗紀錄推斷啟動結果。
 
 ## 開發主機離線製作
 

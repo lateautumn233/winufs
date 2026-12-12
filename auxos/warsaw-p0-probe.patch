@@ -1,0 +1,83 @@
+diff --git a/include/kernel/soc/watchdog.h b/include/kernel/soc/watchdog.h
+index b9ef0ec21..45ec8d4e1 100644
+--- a/include/kernel/soc/watchdog.h
++++ b/include/kernel/soc/watchdog.h
+@@ -35,6 +35,8 @@ typedef enum watchdog_reboot_operation{
+ 
+ extern watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags);
+ 
++extern void watchdog_p0_probe_begin(void);
++
+ struct watchdog_ops{
+ 	int(*start)(watchdog_device*wd);
+ 	int(*stop)(watchdog_device*wd);
+diff --git a/kernel/drivers/watchdog/core.c b/kernel/drivers/watchdog/core.c
+index dd14ad2c8..d36725c0e 100644
+--- a/kernel/drivers/watchdog/core.c
++++ b/kernel/drivers/watchdog/core.c
+@@ -307,12 +307,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
+  * task is frozen by now, the supervisor between pings, so the lock is free
+  * and is not taken.
+  */
++/* Diagnostic-only RAM WinPE run. The caller has frozen the supervisor
++ * and committed to a non-returning EFI handoff. */
++static bool p0_probe;
++void watchdog_p0_probe_begin(void){
++	p0_probe=true;
++}
++
+ static int watchdog_handoff_stop(device_handoff_participant*participant,void*prepared){
+ 	watchdog_device*wd=prepared;
+ 	int r;
+ 	(void)participant;
+ 	if(!wd||!wd->running)return 0;
+ 	if(kern_reboot_watchdog_expired())return EBUSY;
++	if(p0_probe&&wd->name&&!strcmp(wd->name,"gunyah-wdt")){
++		if((r=wd->ops->ping(wd))!=0)return r;
++		__atomic_store_n(&wd->supervisor_stop,true,__ATOMIC_RELEASE);
++		log_warn("P0 probe: Gunyah watchdog left armed (%u s)",wd->timeout);
++		return 0;
++	}
+ 	if(!wd->ops->stop)return ENOTSUP;
+ 	if((r=wd->ops->stop(wd))!=0)return r;
+ 	wd->running=false;
+diff --git a/kernel/uefi/execution/boot-exit-backend.c b/kernel/uefi/execution/boot-exit-backend.c
+index e00d3cd6a..21546d3b0 100644
+--- a/kernel/uefi/execution/boot-exit-backend.c
++++ b/kernel/uefi/execution/boot-exit-backend.c
+@@ -7,6 +7,15 @@
+ #include<platform.h>
+ #include"arm64/cpu-state.h"
+ #include"service-trace.h"
++#include<kernel/core/cmdline.h>
++#include<kernel/soc/watchdog.h>
++
++static uint32_t p0_watchdog_run;
++REGISTER_CMDLINE(p0_watchdog_run){
++	.key="p0_watchdog_run=",.type=cmd_cb_unsigned,
++	.target.ptr=&p0_watchdog_run,.val_len=sizeof(p0_watchdog_run),
++	.min.uint32=0,.max.uint32=UINT32_MAX,
++};
+ 
+ static int prepare(kexec_plan*plan,void*context){
+ 	efi_boot_exit*exit=context;
+@@ -126,12 +135,19 @@ static void commit(kexec_plan*plan,void*context){
+ 		EFI_SUCCESS,0,exit->key);
+ 	if(exit->image->dma_handoff!=DEVICE_DMA_HANDOFF_DEFAULT)
+ 		device_dma_handoff_set_mode(exit->image->dma_handoff);
++	bool probe=p0_watchdog_run&&exit->image->domain->vm_boot_disk&&
++		exit->image->domain->handoff==EFI_HANDOFF_KEXEC;
++	if(probe){
++		log_warn("P0 run %u: EFI commit before device stop",p0_watchdog_run);
++		watchdog_p0_probe_begin();
++	}
+ 	if(device_handoff_stop(exit->devices)){
+ 		int error;
+ 		const char*failed=device_handoff_stop_failure(exit->devices,&error);
+ 		panic("EFI handoff failed to stop DMA producer %s: %d",failed?:"?",error);
+ 	}
+ 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_DMA,EFI_SUCCESS,0,exit->key);
++	if(probe)log_info("P0 run %u: device stop complete",p0_watchdog_run);
+ 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
+ 	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
+ 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_CPUS,EFI_SUCCESS,0,exit->key);

@@ -13,7 +13,7 @@ python3 "$src/utils/validate-adb-keys.py" "$key"
 [[ -s "$key" ]]
 mkdir -p out
 mkdir "$top" # refuse to overwrite a previous experiment
-mkdir -p "$top"/{configs,scripts,build-p0,dist/android15-6.6,overlay/etc/adb}
+mkdir -p "$top"/{configs,scripts,dist/android15-6.6,overlay/etc/adb}
 git clone -q --local --no-checkout "$src" "$dst"
 git -C "$dst" checkout -q --detach "$rev"
 git -C "$src" submodule foreach --quiet 'echo "$sm_path"' |
@@ -21,6 +21,12 @@ while read -r sub; do
     rsync -a --exclude=.git "$src/$sub/" "$dst/$sub/"
 done
 git -C "$dst" apply "$PWD/auxos/warsaw-winpe.patch"
+profile=build-p0
+if [[ ${P0_PROBE:-0} == 1 ]]; then
+    git -C "$dst" apply "$PWD/auxos/warsaw-p0-probe.patch"
+    profile=build-probe
+fi
+mkdir "$top/$profile"
 cp "$base"/scripts/{build-auxos,kexec-run}.sh "$top/scripts/"
 cp "$base/configs/warsaw-kexec_defconfig" "$top/configs/"
 cp "$base/dist/android15-6.6/kexec_lkm.ko" "$top/dist/android15-6.6/"
@@ -32,5 +38,5 @@ install -m 600 "$key" "$top/overlay/etc/adb/adb_keys"
     cd "$top/overlay"
     printf 'etc\netc/adb\netc/adb/adb_keys\n' | cpio -o -H newc --owner=0:0 > ../adb.cpio
 )
-cat out/p0/p0-initramfs.cpio "$top/adb.cpio" > "$top/build-p0/initramfs.cpio"
-cp "$top/build-warsaw/kernel.kern" "$top/build-p0/"
+cat out/p0/p0-initramfs.cpio "$top/adb.cpio" > "$top/$profile/initramfs.cpio"
+cp "$top/build-warsaw/kernel.kern" "$top/$profile/"
