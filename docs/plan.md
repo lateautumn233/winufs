@@ -10,7 +10,7 @@ A0 是 AuxOS 唯讀參考基準，涵蓋 UFS、metadata、DE 和 F2FS。歷史 C
 
 由 `~/Project/kexec-win` 整合 `~/kexec` 的 Warsaw 平台和 Windows EFI 啟動流程。Android 將 `rescue.img` 存在 `/data/winufs/`，AuxOS 從唯讀 `/android-data/winufs/` 完整複製到 RAM。核對摘要後，以唯讀 loop 掛載 RAM 映像內的 ESP，啟動 ARM64 WinPE。交接前停止實體 UFS I/O，Windows 不依賴 userdata、winufs 或 VHDX。
 
-依[離線映像與日誌流程](offline.md)製作獨立救援及測試 WIM。先排除內建 `storufs`，再驗證離線驅動注入流程。救援映像保持無 UFS 驅動接管。透過 Android ADB 在交接前傳入映像，Windows 端不依賴網路、鍵盤或 USB。
+依[離線映像與日誌流程](offline.md)製作獨立救援及測試 WIM。先排除內建 `storufs`，再驗證離線驅動注入流程。救援映像保持無 UFS 驅動接管。若唯讀掛載不可用，可由開發機透過 AuxOS ADB 直接傳到 tmpfs，再核對完整副本。這條路徑僅驗證 P0，I11、I15 仍須獨立驗收。交接後 Windows 端不依賴網路、鍵盤或 USB。
 
 **驗收**　CE 保持鎖定，確認 RAM 副本與開發機摘要一致、EFI 磁碟僅引用 RAM。SM8750 實機可重複通過 ExitBootServices 進入 RAM WinPE，自動回報映像識別、啟動來源及驅動狀態。確認無 UFS 驅動綁定。回到 Android 後可取回同一次測試的 Windows 日誌，並能辨別未完成的測試。
 

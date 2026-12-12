@@ -27,20 +27,41 @@ Windows 開發機可用於 ARM64 驅動建置、簽章打包及 WIM、VHDX 離�
 1. 在 Windows 工作副本中複製 BYDJ ISO 的 EFI、BCD 與 SDI，將同套件另附的 `boot\BOOT\boot.wim` 放在 `media\sources\boot.wim`。用 [prepare-p0.ps1](../scripts/prepare-p0.ps1) 配置救援副本，與 [p0-start.cmd](../scripts/p0-start.cmd) 放在一起。此腳本僅停用內建 storufs，適用於 I12 隔離調試。
 2. Linux 端執行 `scripts/make-p0-disk.sh out/p0/media out/p0/rescue.img`。使用新的輸出檔名，驗證 FAT、GPT 並比對 EFI、BCD、SDI、WIM。另存主機 SHA-256。
 3. Android 運行時透過 ADB 傳入暫存檔，在既有 userdata 的 `/data/winufs` 下新建受限普通檔案，核對 SHA-256 後發布為 `rescue.img`。勿跨加密目錄直接搬移 inode。Android 完成同步後才進入 kexec。大型映像不併入 initrd，現有載入器要求單一連續區塊。
-4. AuxOS 確認唯讀掛載和 CE 鎖定後，將 `/android-data/winufs/rescue.img` 完整複製到容量足夠的 tmpfs。核對 RAM 副本長度與主機 SHA-256，關閉來源檔案。若掛載或摘要失敗，停止本次啟動。
+4. AuxOS 確認唯讀掛載和 CE 鎖定後，將 `/android-data/winufs/rescue.img` 完整複製到容量足夠的 tmpfs。核對 RAM 副本長度與主機 SHA-256，關閉來源檔案。掛載不可用或 I15 未確認時，可改用下方 ADB 流程。摘要不一致必須停止。
 5. 僅對 RAM 副本使用 `losetup -r`，依回傳裝置及 GPT 辨識 ESP。確認 EFI Block I/O 來自該 RAM 磁碟，啟動 `EFI/Boot/bootaa64.efi`。在交接前核對 UFS 請求已排空且無殘留 DMA。回收 RAM 時需保護仍被載入器使用的頁面。
 
 ### RAM 複製工具
 
 Linux 主機執行 `scripts/build-p0-copy.sh --test`，使用 Warsaw 建置的 libc、libauxinstall 與 Monocypher。主機測試需要 `out/p0/rescue.img` 和足夠的 /dev/shm 空間。輸出 `out/p0/p0-initramfs.cpio` 為原 initramfs 附加工具，未包含救援磁碟。
 
-AuxOS 需先確認 I15 韌體條件和唯讀掛載。於 tmpfs 建立僅 root 可用的空目錄後，以下為本次映像的預定操作，尚未實機執行。
+從 userdata 讀取時需先確認 I15 韌體條件和唯讀掛載。於 tmpfs 建立僅 root 可用的空目錄後，以下為本次映像的預定操作，尚未實機執行。
 
 ```sh
 /p0-copy /android-data/winufs/rescue.img /tmp/winufs-p0 7a558e2f2f104f4337586a819445d619e1d285323830e4d59a1b949f59951e0e
 ```
 
 只在回傳成功時使用 RAM 檔案。重新封裝會改變 GPT 識別及映像摘要，須以開發機新產物更新預期值。工具不執行分割、格式化、掛載或 kexec。
+
+### AuxOS ADB 直傳 RAM
+
+1. 在 Linux 主機執行 `scripts/build-warsaw-p0.sh /path/to/adbkey.pub`。傳入 USB 直連開發機的 ADB 公鑰，勿複製私鑰。需要本機 `~/kexec`、已初始化的依賴和對應的 kexec-lkm 產物。腳本在全新 `out/warsaw` 中套用補丁並建置 `build-p0`，不執行 kexec。
+2. 切換前確認實機授權及 DroidVM 已停止。使用 Warsaw 唯讀 UFS 設定，保留 Gunyah watchdog 接管。Windows 直連 AuxiliaryOS USB 時保留本機 ADB，避免經 USBIP 重新綁定。先核對機型、序號及可用 RAM，至少預留兩份鏡像與 EFI 執行空間。
+3. 在 Windows 開發機的 `D:\winufs\p0` 執行以下命令。腳本核對主機摘要、AuxOS 身分、root 和 tmpfs，傳送到獨立私有目錄，回讀驗證後只建立唯讀 loop。
+
+```powershell
+.\stage-p0-ram.ps1 -Serial PHONE-SERIAL -Image .\rescue-7a558e2f.img -Sha256 7a558e2f2f104f4337586a819445d619e1d285323830e4d59a1b949f59951e0e
+```
+
+4. 依輸出的實際名稱確認整顆 loop 和 ESP 的 RO 均為 1。以下僅為首次實測的裝置及 Runtime 編號。逐步核對，不使用預設 Runtime，禁止代入實體 UFS 裝置。
+
+```sh
+mkdir -p /mnt/esp
+mount -t vfat -o ro /dev/loop01 /mnt/esp
+ls /mnt/esp/EFI/Boot
+efi create --pages 4096 --execution native --handoff kexec --boot-disk loop0
+efi info 2
+efi run --runtime 2 /mnt/esp/EFI/Boot/bootaa64.efi
+```
 
 ## 開發主機離線製作
 

@@ -1,0 +1,347 @@
+diff --git a/include/kernel/firmware/efi-domain.h b/include/kernel/firmware/efi-domain.h
+index 871e2d942..b93ba297b 100644
+--- a/include/kernel/firmware/efi-domain.h
++++ b/include/kernel/firmware/efi-domain.h
+@@ -72,7 +72,7 @@ extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level e
+ extern efi_domain*efi_domain_create_handoff(
+ 	unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms
+ );
+-extern efi_domain*efi_domain_create_vm(unsigned reserve_order,efi_execution_level execution,uint64_t timeout_ms,const char*boot_disk);
++extern efi_domain*efi_domain_create_media(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms,const char*boot_disk);
+ extern efi_domain*efi_domain_default_get(void);
+ extern efi_domain*efi_domain_find_get(uint64_t id);
+ extern efi_domain*efi_domain_ref(efi_domain*domain);
+diff --git a/include/kernel/storage/block-registry.h b/include/kernel/storage/block-registry.h
+index 510926bb2..e1ac64f73 100644
+--- a/include/kernel/storage/block-registry.h
++++ b/include/kernel/storage/block-registry.h
+@@ -109,6 +109,7 @@ extern void blk_disk_notify_policy_change(gendisk*disk);
+ /* Serialize media identity checks with media replacement publication. */
+ extern void blk_disk_media_transaction_begin(gendisk*disk);
+ extern void blk_disk_media_transaction_end(gendisk*disk);
++extern bool blk_readonly_ram_loop(gendisk*disk);
+ extern bool blk_disk_read_only(gendisk*disk);
+ extern bool blk_disk_media_present(gendisk*disk);
+ /* Zero denotes an untracked disk; never manufacture a media identity for it. */
+diff --git a/kernel/drivers/storage/block/loop.c b/kernel/drivers/storage/block/loop.c
+index c19d32bc8..1f622abac 100644
+--- a/kernel/drivers/storage/block/loop.c
++++ b/kernel/drivers/storage/block/loop.c
+@@ -15,6 +15,7 @@
+ #include<linux/aux-loop.h>
+ #include<stdio.h>
+ #include<sys/stat.h>
++#include<sys/statfs.h>
+ #include"loop-private.h"
+ 
+ /* ISO images use CD sectors so El Torito and UDF see their geometry. */
+@@ -94,6 +95,26 @@ static bool loop_block_valid(unsigned block){
+ 		!(block&(block-1));
+ }
+ 
++/* Require a real read-only loop backed by a regular tmpfs file. */
++bool blk_readonly_ram_loop(gendisk*disk){
++	file*backing=NULL;
++	struct statfs stats={0};
++	mutex_lock_uninterruptible(&loop_lock);
++	for(unsigned i=0;i<LOOP_LIMIT;i++){
++		loop_device*loop=&loops[i];
++		if(loop->used && &loop->disk==disk&&loop->disk.read_only&&
++		   loop->backing&&loop->backing->type==FILE_NORMAL){
++			backing=file_ref(loop->backing);
++			break;
++		}
++	}
++	mutex_unlock(&loop_lock);
++	if(!backing)return false;
++	bool ok=!file_statfs(backing,&stats)&&stats.f_type==0x01021994;
++	file_unref(backing);
++	return ok;
++}
++
+ static int loop_geometry(file*backing,const struct loop_config*config,
+ 	unsigned*block_out,uint64_t*bytes_out){
+ 	size_t file_size;
+diff --git a/kernel/firmware/acpi/arm/fixed.c b/kernel/firmware/acpi/arm/fixed.c
+index 0db4fba65..cfae8ccea 100644
+--- a/kernel/firmware/acpi/arm/fixed.c
++++ b/kernel/firmware/acpi/arm/fixed.c
+@@ -75,6 +75,69 @@ static int spcr(acpi_arm_generation*generation){
+ 	);
+ }
+ 
++/* Microsoft requires a debug port on every system: without DBG2 the Windows
++ * kernel finds no KD transport. The port is the console UART, as the firmware
++ * of a virtual machine normally publishes it. */
++typedef struct __attribute__((packed)) acpi_dbg2_device{
++	uint8_t revision;
++	uint16_t length;
++	uint8_t registers;
++	uint16_t name_length;
++	uint16_t name_offset;
++	uint16_t oem_length;
++	uint16_t oem_offset;
++	uint16_t type;
++	uint16_t subtype;
++	uint16_t reserved;
++	uint16_t base_offset;
++	uint16_t size_offset;
++	acpi_gas base;
++	uint32_t size;
++}acpi_dbg2_device;
++
++_Static_assert(sizeof(acpi_dbg2_device)==38,"DBG2 serial device");
++
++#define ACPI_DBG2_PORT_SERIAL 0x8000
++
++static int dbg2(acpi_arm_generation*generation){
++	if(!generation->console)return 0;
++	const acpi_object_description*uart=generation->console;
++	char path[64]="\\_SB.";
++	if(strlcat(path,uart->name,sizeof(path))>=sizeof(path))return EOVERFLOW;
++	size_t name_size=strlen(path)+1;
++	size_t device_size=sizeof(acpi_dbg2_device)+name_size;
++	size_t payload=sizeof(uint32_t)*2+device_size;
++	uint8_t*bytes=zalloc(payload);
++	if(!bytes)return ENOMEM;
++	/* Offsets in the table are counted from the start of their own structure. */
++	uint32_t offset=(uint32_t)(sizeof(acpi_header)+sizeof(uint32_t)*2),count=1;
++	memcpy(bytes,&offset,sizeof(offset));
++	memcpy(bytes+sizeof(uint32_t),&count,sizeof(count));
++	acpi_dbg2_device*device=(acpi_dbg2_device*)(bytes+sizeof(uint32_t)*2);
++	device->length=(uint16_t)device_size;
++	device->registers=1;
++	device->name_length=(uint16_t)name_size;
++	device->name_offset=(uint16_t)sizeof(*device);
++	device->type=ACPI_DBG2_PORT_SERIAL;
++	switch(uart->uart.type){
++		case ACPI_SERIAL_PL011:device->subtype=ACPI_SPCR_PL011;break;
++		case ACPI_SERIAL_GENI:device->subtype=ACPI_SPCR_GENI;break;
++		default:device->subtype=ACPI_SPCR_SBSA;break;
++	}
++	device->base_offset=offsetof(acpi_dbg2_device,base);
++	device->size_offset=offsetof(acpi_dbg2_device,size);
++	device->base=(acpi_gas){
++		.space=0,.width=uart->uart.width,
++		.access=uart->uart.width==ACPI_SERIAL_32BIT?3:1,.address=uart->uart.base,
++	};
++	device->size=uart->uart.size?(uint32_t)uart->uart.size:0x1000;
++	memcpy(bytes+sizeof(uint32_t)*2+sizeof(*device),path,name_size);
++	acpi_table_token token;
++	int error=acpi_set_add_table(generation->tables,"DBG2",0,bytes,payload,&token);
++	free(bytes);
++	return error;
++}
++
+ static uint32_t frame_flags(uint32_t flags){
+ 	/* GT frame interrupt flags share the per-processor timer encoding. */
+ 	return flags&(ACPI_TIMER_INTERRUPT_EDGE|ACPI_TIMER_INTERRUPT_LOW);
+@@ -157,5 +220,6 @@ int acpi_arm_add_fixed(acpi_arm_generation*generation,acpi_table_token dsdt){
+ 		if((error=acpi_set_link(generation->tables,token,ACPI_TABLE_LINK_FACS,facs_token)))return error;
+ 	}
+ 	if((error=gtdt(generation)))return error;
+-	return spcr(generation);
++	if((error=spcr(generation)))return error;
++	return dbg2(generation);
+ }
+diff --git a/kernel/kexec/arm64/prepare.c b/kernel/kexec/arm64/prepare.c
+index 16b6d3ef3..7a2a8247b 100644
+--- a/kernel/kexec/arm64/prepare.c
++++ b/kernel/kexec/arm64/prepare.c
+@@ -132,6 +132,9 @@ int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
+ 		handoff->el2=next;
+ 	}
+ 	handoff->mmu=*mmu;
++	/* The firmware's vectors do not survive the handoff: a loader that kept
++	 * them (VBAR still zero) would spin on the first exception. */
++	if(!handoff->mmu.vbar)handoff->mmu.vbar=mm_pinned_phys(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
+ 	return 0;
+ }
+ 
+diff --git a/kernel/uefi/domain/lifecycle.c b/kernel/uefi/domain/lifecycle.c
+index 4504cb749..c75801b86 100644
+--- a/kernel/uefi/domain/lifecycle.c
++++ b/kernel/uefi/domain/lifecycle.c
+@@ -136,18 +136,20 @@ efi_domain*efi_domain_create_handoff(
+ 	return create_domain(reserve_order,execution,handoff,false,timeout_ms,NULL);
+ }
+ 
+-efi_domain*efi_domain_create_vm(unsigned reserve_order,efi_execution_level execution,uint64_t timeout_ms,const char*boot_disk){
++efi_domain*efi_domain_create_media(unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms,const char*boot_disk){
++	if(handoff!=EFI_HANDOFF_VM&&(handoff!=EFI_HANDOFF_KEXEC||timeout_ms))EPRET(EINVAL);
+ 	if(!boot_disk||!boot_disk[0]||strchr(boot_disk,'/')||timeout_ms>3600000)EPRET(EINVAL);
+ 	gendisk*disk=blk_disk_get_by_name(boot_disk);
+ 	if(!disk)EPRET(ENODEV);
+ 	blk_disk_record record;
+ 	int error=blk_disk_record_get(disk,&record);
++	if(!error&&handoff==EFI_HANDOFF_KEXEC&&!blk_readonly_ram_loop(disk))error=EPERM;
+ 	blk_disk_put(disk);
+ 	if(error)EPRET(error);
+ 	if(record.parent_id)EPRET(EINVAL);
+ 	if(!record.media_present)EPRET(ENOMEDIUM);
+ 	if(!record.read_only)EPRET(EROFS);
+-	return create_domain(reserve_order,execution,EFI_HANDOFF_VM,false,timeout_ms,&record);
++	return create_domain(reserve_order,execution,handoff,false,timeout_ms,&record);
+ }
+ 
+ efi_domain*efi_domain_find_get(uint64_t id){
+diff --git a/kernel/uefi/domain/physical-map.c b/kernel/uefi/domain/physical-map.c
+index bb5ad3586..5468b1a3e 100644
+--- a/kernel/uefi/domain/physical-map.c
++++ b/kernel/uefi/domain/physical-map.c
+@@ -4,6 +4,7 @@
+ #include"physical-map-private.h"
+ #include<efi/efi_spec.h>
+ #include<kernel/core/kernel.h>
++#include<kernel/core/log.h>
+ #include<kernel/mm/memory.h>
+ #include<kernel/core/kexec.h>
+ #include<kernel/firmware/efi-rt.h>
+@@ -160,7 +161,13 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
+ 			efi_memory_descriptor descriptor={0};
+ 			descriptor.physical_start.uintn=address;
+ 			descriptor.type=range->type==MEM_MMIO?efi_mmio:efi_reserved_memory_type;
+-			descriptor.attribute=range->type==MEM_MMIO?EFI_MEMORY_UC|EFI_MEMORY_XP:EFI_RAM_CACHE_CAPABILITIES;
++			/* An OS only maps MMIO it was told the firmware still needs:
++			 * without EFI_MEMORY_RUNTIME the console and the interrupt
++			 * controller are gone the moment the loader switches to its
++			 * own page tables. */
++			descriptor.attribute=range->type==MEM_MMIO
++				?EFI_MEMORY_UC|EFI_MEMORY_XP|EFI_MEMORY_RUNTIME
++				:EFI_RAM_CACHE_CAPABILITIES;
+ 			uint64_t next=end;
+ 			if(range->type==MEM_FIRMWARE)next=firmware_description(address,end,&descriptor);
+ 			if(next<=address||next%PAGE_SIZE){
+@@ -305,6 +312,8 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
+ 			status=EFI_INVALID_PARAMETER;
+ 			break;
+ 		}
++		if(domain->vm_boot_disk&&!domain->map_cache)
++			log_info("EFI boot disk: %zu ranges, %zu descriptors",ranges,builder.count);
+ 		if(builder.kept){
+ 			free(domain->map_cache);
+ 			domain->map_cache=builder.kept;
+diff --git a/kernel/uefi/execution/control.c b/kernel/uefi/execution/control.c
+index 12b4b8654..d4202d7b7 100644
+--- a/kernel/uefi/execution/control.c
++++ b/kernel/uefi/execution/control.c
+@@ -132,8 +132,8 @@ static int create_runtime(ipcbus_kcall*call,void*priv){
+ 	ipcbus_view media=ipcbus_view_get(request,"boot_disk");
+ 	const char*boot_disk=ipcbus_view_string(media,&boot_disk_length);
+ 	if(media.at&&(!boot_disk||!boot_disk_length||boot_disk_length>=FILE_NAME_MAX||
+-		strlen(boot_disk)!=boot_disk_length||handoff!=EFI_HANDOFF_VM))return -EINVAL;
+-	efi_domain*domain=boot_disk?efi_domain_create_vm((unsigned)order,(efi_execution_level)level,timeout,boot_disk):
++		strlen(boot_disk)!=boot_disk_length))return -EINVAL;
++	efi_domain*domain=boot_disk?efi_domain_create_media((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout,boot_disk):
+ 		efi_domain_create_handoff((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout);
+ 	if(!domain)return -(errno?:ENOMEM);
+ 	ipcbus_writer w;
+diff --git a/kernel/uefi/providers/block/services.c b/kernel/uefi/providers/block/services.c
+index 208dee55b..387bbc915 100644
+--- a/kernel/uefi/providers/block/services.c
++++ b/kernel/uefi/providers/block/services.c
+@@ -78,7 +78,7 @@ efi_status efi_block_invoke(efi_domain*domain,void*data,unsigned number,const ui
+ 	}
+ 	efi_block_action action=method_action(method);
+ 	bool transfer=action==EFI_MEDIA_READ||action==EFI_MEDIA_WRITE;
+-	if(domain->handoff==EFI_HANDOFF_VM&&action!=EFI_MEDIA_READ){
++	if((domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM)&&action!=EFI_MEDIA_READ){
+ 		status=action==EFI_MEDIA_RESET?EFI_UNSUPPORTED:EFI_WRITE_PROTECTED;
+ 		goto done;
+ 	}
+diff --git a/kernel/uefi/providers/boot-media.h b/kernel/uefi/providers/boot-media.h
+index 435e2c5d7..1fbe46d4e 100644
+--- a/kernel/uefi/providers/boot-media.h
++++ b/kernel/uefi/providers/boot-media.h
+@@ -3,12 +3,12 @@
+ #define KERNEL_UEFI_BOOT_MEDIA_H
+ 
+ static inline int efi_media_snapshot(efi_domain*domain,blk_disk_record*records,size_t capacity,size_t*written,size_t*total){
+-	if(domain->handoff!=EFI_HANDOFF_VM)return blk_registry_snapshot(records,capacity,written,total);
++	if(!domain->vm_boot_disk&&domain->handoff!=EFI_HANDOFF_VM)return blk_registry_snapshot(records,capacity,written,total);
+ 	return blk_disk_tree_snapshot(domain->vm_boot_disk,domain->vm_boot_generation,records,capacity,written,total);
+ }
+ 
+ static inline bool efi_vm_media_current(efi_domain*domain,gendisk*disk,const blk_disk_record*record){
+-	if(domain->handoff!=EFI_HANDOFF_VM)return true;
++	if(!domain->vm_boot_disk&&domain->handoff!=EFI_HANDOFF_VM)return true;
+ 	gendisk*root=disk->parent?:disk;
+ 	return root->registry_id==domain->vm_boot_disk&&blk_disk_media_generation(root)==domain->vm_boot_generation&&
+ 		record->media_present&&record->read_only;
+diff --git a/kernel/uefi/providers/filesystem/services.c b/kernel/uefi/providers/filesystem/services.c
+index 2c748cd30..d59460421 100644
+--- a/kernel/uefi/providers/filesystem/services.c
++++ b/kernel/uefi/providers/filesystem/services.c
+@@ -195,7 +195,7 @@ static efi_status extended(efi_domain*domain,efi_file_state*state,efi_file_objec
+ 
+ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
+ 	if(method>=EFI_FILE_METHOD_COUNT)return EFI_UNSUPPORTED;
+-	if(domain->handoff==EFI_HANDOFF_VM){
++	if(domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM){
+ 		if((method==EFI_FILE_OPEN||method==EFI_FILE_OPEN_EX)&&args[3]!=EFI_FILE_MODE_READ)return EFI_WRITE_PROTECTED;
+ 		if(method==EFI_FILE_WRITE||method==EFI_FILE_WRITE_EX||method==EFI_FILE_DELETE||method==EFI_FILE_SET_INFO)
+ 			return EFI_WRITE_PROTECTED;
+diff --git a/kernel/uefi/providers/filesystem/volumes.c b/kernel/uefi/providers/filesystem/volumes.c
+index 4a1a39bbb..099ee2f92 100644
+--- a/kernel/uefi/providers/filesystem/volumes.c
++++ b/kernel/uefi/providers/filesystem/volumes.c
+@@ -52,7 +52,7 @@ int efi_file_volume_root(efi_domain*domain,efi_file_volume*volume,file**root){
+ 			*root=file_ref(volume->active_root);
+ 			return 0;
+ 		}
+-		return efi_file_open_block(volume->driver,volume->disk_id,domain->handoff==EFI_HANDOFF_VM,root);
++		return efi_file_open_block(volume->driver,volume->disk_id,domain->vm_boot_disk||domain->handoff==EFI_HANDOFF_VM,root);
+ 	}
+ 	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
+ 	if(r)return r;
+@@ -131,12 +131,17 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
+ 	gendisk*disk=blk_disk_get_by_dev(mount->dev);
+ 	if(disk){
+ 		blk_disk_record record;
+-		if(!blk_disk_record_get(disk,&record)){
++		if(!blk_disk_record_get(disk,&record)&&efi_vm_media_current(domain,disk,&record)){
+ 			volume->disk_id=record.id;
+ 			volume->media_generation=record.generation;
+ 		}
+ 		blk_disk_put(disk);
+ 	}
++	/* Publish only the selected loop's mount, never the host root or userdata. */
++	if(domain->vm_boot_disk&&!volume->disk_id){
++		free(volume);
++		return 0;
++	}
+ 	for(list*l=list_first(state->volumes);l;l=list_next(l)){
+ 		container_val(previous,l,efi_file_volume,node);
+ 		if(previous->kind==EFI_FILE_VOLUME_BLOCK&&previous->disk_id==volume->disk_id&&previous->present&&!previous->open_files)
+diff --git a/kernel/uefi/retained/image/virtual-map.c b/kernel/uefi/retained/image/virtual-map.c
+index f0d4f7fb0..02ed40109 100644
+--- a/kernel/uefi/retained/image/virtual-map.c
++++ b/kernel/uefi/retained/image/virtual-map.c
+@@ -77,7 +77,13 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
+ 		if(!proposed.virtual_start.uintn||!range_valid(&proposed))return EFI_INVALID_PARAMETER;
+ 		size_t i;
+ 		for(i=0;i<state->memory_count;i++)if(state->memory[i].physical_start.uintn==proposed.physical_start.uintn)break;
+-		if(i==state->memory_count)return EFI_NOT_FOUND;
++		if(i==state->memory_count){
++			/* Device windows the OS maps for itself (the console a loader drives,
++			 * the interrupt controller) carry RUNTIME so the OS keeps them, but
++			 * the retained firmware owns none of them and has nothing to move. */
++			if(proposed.type==efi_mmio||proposed.type==efi_mmio_port_space)continue;
++			return EFI_NOT_FOUND;
++		}
+ 		const efi_memory_descriptor*old=state->memory+i;
+ 		/* SetVirtualAddressMap supplies addresses, not new firmware access
+ 		 * permissions. Windows omits protection reporting bits; UEFI2.11
+diff --git a/user/efi/main.c b/user/efi/main.c
+index 8a850406b..3129b5f35 100644
+--- a/user/efi/main.c
++++ b/user/efi/main.c
+@@ -24,7 +24,7 @@ static void help(void){
+ 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
+ 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
+ 	puts("  -H, --handoff MODE   kexec (default) or vm; VM requires owned EL2");
+-	puts("      --boot-disk NAME  VM-only read-only boot disk (kernel device name)");
++	puts("      --boot-disk NAME  read-only boot disk (kexec requires a tmpfs loop)");
+ 	puts("  -t, --timeout MS     maximum VM lifetime after EBS (default 300000)");
+ 	puts("                         native runs trusted firmware at EL1 on CPU0");
+ 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");

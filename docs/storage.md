@@ -20,7 +20,7 @@ AuxOS 已在 SM8750 實機以 `qcom_ufs.readonly=1` 完成 metadata、DE、CE us
 
 ## 兩種開機來源
 
-P0 的檔案路徑依序為 Android `/data/winufs/rescue.img`、AuxOS `/android-data/winufs/rescue.img`、tmpfs 內的完整副本。只有最後一份可作為 EFI loop 後端。詳見[離線流程](offline.md)。保留不載入試驗驅動的救援映像。RAM 系統的變更不會自行保存為 VHDX。
+P0 的檔案路徑依序為 Android `/data/winufs/rescue.img`、AuxOS `/android-data/winufs/rescue.img`、tmpfs 內的完整副本。若掛載不可用，允許直接透過 AuxOS ADB 傳到 tmpfs。兩條路徑均只使用經回讀驗證的 RAM 副本作為 EFI loop 後端。詳見[離線流程](offline.md)。保留不載入試驗驅動的救援映像。RAM 系統的變更不會自行保存為 VHDX。
 
 P5 使用 `/data/win.vhdx` 內的完整平鋪系統。只取出 boot.wim 再從 RAM 運行，只能證明預啟動讀取，不能證明 VHDX 開機。必須在 Windows 核對系統卷、分割區、f2fsvd 後端 I/O 和跨開機結果。
 

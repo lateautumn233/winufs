@@ -16,11 +16,12 @@
 | I08 | P4 | `/data/win.vhdx` 實際 fscrypt policy、映射穩定性和 VHDX 配置是否符合要求 | 重啟 RAM WinPE 後標記、映像和 F2FS 均一致 |
 | I09 | P5 | Windows 啟動期驅動能否在掛載系統卷前就緒 | 從目標 VHDX 開機，核對系統卷來源並跨重啟保留資料 |
 | I10 | P5 | Windows 交接後 AuxOS 是否已停止所有 UFS/F2FS I/O | 交接前後各自有請求審計，無 DMA 或未完成請求跨邊界 |
-| I11 | A0 複驗、P0、P4 | 新版 `/android-data` 在 CE 鎖定時能否穩定讀取 | 記錄版本、DE 就緒、測試檔摘要與零寫入審計，P0 需先完成此項 |
+| I11 | A0 複驗、P0、P4 | 新版 `/android-data` 在 CE 鎖定時能否穩定讀取 | 記錄版本、DE 就緒、測試檔摘要與零寫入審計，經 userdata 載入前需完成此項。P0 可走 ADB |
 | I12 | P0、P1、P4、P5 | 內建 `storufs` 殘留、被更新還原或搶先綁定 | 分別記錄 WIM 和 VHDX 的移除結果，驗證救援環境無接管、測試環境僅 winufs 接管。僅停用時保留移除待辦 |
 | I13 | P0、P1、P4 | 無網路下能否安裝簽章驅動並自動測試 | 核對目標索引、套件簽章、實際載入版本與測試結果，無須線上下載或人工輸入 |
 | I14 | P0–P5 | Windows 日誌能否跨暖重啟保留 | 從 Android 回收匹配本次識別碼的成功與中斷紀錄，檢查資料完整性及 UFS 零寫入要求 |
-| I15 | P0 | 新版 KeyMint 韌體是否滿足無持久化寫入的條件 | 核對目前槽位的韌體清單、實際載入版本及 S2D 策略。資料不足時不宣告 volatile，UFS 命令審計無法涵蓋安全世界的 RPMB 行為 |
+| I15 | P0 | 經 userdata 載入時新版 KeyMint 韌體是否滿足無持久化寫入的條件 | 核對目前槽位的韌體清單、實際載入版本及 S2D 策略。資料不足時不宣告 volatile，UFS 命令審計無法涵蓋安全世界的 RPMB 行為 |
 | I16 | P0 | 能否在 AuxOS 以 RAM 副本提供 EFI 磁碟 | 核對 tmpfs 容量、RAM 副本摘要、loop 後端、ESP 與交接前的 DMA 狀態 |
+| I17 | P0 | bootaa64.efi 回報 BlInitializeLibrary failed 0xc0000001 | 記錄 EFI 記憶體描述符數量及服務錯誤，核對修正前後能否載入 BCD 和 WIM |
 
 每個問題關閉時記錄重現條件、硬體或 VM、提交、日誌、映像識別、錯誤碼和複驗結果。
