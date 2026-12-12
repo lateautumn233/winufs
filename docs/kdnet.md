@@ -36,4 +36,6 @@ AuxOS 原生 DT 提供 UART 和 DWC3 的 DBG2 項。Warsaw 主埠為 `\\_SB_.URS
 
 ## 驗收
 
-分別核對 DWC3 交出、主機 `045E:064D` 枚舉、EEM 收發計數、kd.exe 印出的目標版本及暫存器。等待連線訊息或僅有網卡 Up 均不足以驗收。回到 Android 後使用 `scripts/check-p0-log.py` 核對本輪編號與階段。
+分別核對 DWC3 交出、主機 `045E:064D` 枚舉、EEM 收發計數、kd.exe 印出的目標版本及暫存器。等待連線訊息或僅有網卡 Up 均不足以驗收。回到 Android 後使用 `python3 scripts/check-p0-log.py <編號> <kmsg 檔>` 核對本輪編號與階段。
+
+若 EEM 已枚舉而 RX 持續為零，下一步只追蹤該裝置的 USB Bulk IN 完成狀態和長度，與交接時間比對。若有傳輸完成但網卡未收包，核對 EEM 封裝。若無資料完成，檢查目標 DWC3 端點與 DMA 事件。僅憑網卡計數不能判定手機有沒有送出 USB 資料。
