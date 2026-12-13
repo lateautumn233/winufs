@@ -2,13 +2,21 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## 第 27 輪將 EFI caller LR 對映到 bootaa64.efi
+
+`1797170222` 使用 Android kexec，UFS 在探測前啟用唯讀，救援映像 RAM 副本回讀驗證通過，loop0 和 ESP 唯讀。Android 已恢復，透過 `~/kexec/scripts/auxlog.sh` 取回 `~/kexec/tmp/auxlog-1213-220312/last_kmsg` 和 `aux.log`。
+
+日誌中的 11 次 EFI service trap 最後一筆仍為已返回的 service 132（provider method）。caller LR `0x9361db980`、loaded-image base `0x936188000`，換算 RVA 為 `0x53980`。在提取的 `out/p0/bootaa64.efi` 上以 IDA 分析，映像 RVA `0x53980` 對應 `EfiPrintfArgList` 的 Console Output 間接呼叫返回位置，下一條指令是 `MOV W0,#0`，之後呼叫 `BlpArchSwitchContext(0)`。該函式會在目前 context 非 0 時進入 `ArchSwitchContext`，切到 `ApplicationExecutionContext`；其路徑會操作 EL 層級、頁表暫存器和例外狀態。這使 context transition 成為值得觀察的位置，但目前尚不能確認卡住點是否在其中。
+
+此輪約 94 秒沒有新的 EFI service trap，未見 ResetSystem、ExitBootServices 或 Windows 接管證據；USB probe 在 213.484 秒超時，手機回到 Android。解析器對原始 `last_kmsg` 的本輪事件摘要驗證通過。
+
 ## 第 26 輪取得 EFI caller LR
 
 `1797169179` 使用記錄 EFI trap ELR 與 caller LR 的診斷核心，SHA-256 `ae3691318daea8a2e3411dc4e085c609c2c01eb45517f58e1b153ebcb5240639`。AuxOS RAM staging 的 `p0-copy` 回讀驗證通過，loop0 和 ESP 都是唯讀；UFS 防寫在裝置探測前生效。使用 Android kexec，未使用 Fastboot。
 
 `~/kexec/tmp/auxlog-1213-215222/aux.log` 顯示 EFI 開機磁碟在 528.071 秒建立。11 次 EFI service trap 的最後一筆是 service 132（provider method），已返回。ELR 為 `0x8cc141030`，caller LR 為 `0x8cc1db980`。每秒樣本直到 622.969 秒 probe 超時都保持不變，沒有 ResetSystem 或 ExitBootServices 記錄。手機自動回到 Android。
 
-caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub。下一步需取得當輪 EFI loaded-image base，計算 LR 對應 RVA，再對照 `bootaa64.efi` 反組譯定位。
+caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub。第 27 輪已補上 loaded-image base，並將 caller LR 映射至 bootaa64.efi 的 EfiPrintfArgList。後續需確認 Console Output 返回後，BlpArchSwitchContext(0) 與其 ArchSwitchContext EL transition 是否完成。
 
 ## 第 25 輪 EFI 停止發出服務呼叫
 

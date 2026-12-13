@@ -4,7 +4,7 @@
 
 ## 第 23 輪 EFI 提前重設（I01）
 
-第 23 輪的 `EFI_SVC_RESET_SYSTEM` 記錄顯示 EFI 呼叫了重設服務，但尚未取得錯誤碼。第 24、25、26 輪均沒有 ResetSystem 或 ExitBootServices 記錄。第 26 輪最後一筆 EFI service trap 是已返回的 provider method，caller LR `0x8cc1db980`，ELR `0x8cc141030`，其後約 94 秒樣本不變。下一步把 LR 映射到 loaded-image base，計算 RVA 並檢查該處的 `bootaa64.efi` 程式碼。Windows 接管仍未證實。第 20 輪與第 23 輪 AuxOS 可用記憶體分別為 8.46 和 4.57 GiB，尚無分配失敗證據。同時以新 run ID 開啟 `warsaw_kdnet_phy_clear=1`，確認 EFI 產生四筆 fixup 並取得交接後 PHY 狀態。
+第 23 輪的 `EFI_SVC_RESET_SYSTEM` 記錄顯示 EFI 呼叫了重設服務，但尚未取得錯誤碼。第 24 至 27 輪均沒有 ResetSystem 或 ExitBootServices 記錄。第 27 輪最後一筆 EFI service trap 是已返回的 service 132（provider method），caller LR `0x9361db980`，ELR `0x936141030`，loaded-image base `0x936188000`，對應 RVA `0x53980`。IDA 將其定位在 `bootaa64.efi` 的 `EfiPrintfArgList`，是 Console Output 間接呼叫返回位置；後續程式會呼叫 `BlpArchSwitchContext(0)`，必要時進入涉及 EL 層級與頁表暫存器切換的 `ArchSwitchContext`。約 94 秒沒有新 trap，但尚無證據確認轉換路徑是停滯點。第 27 輪日誌在 `~/kexec/tmp/auxlog-1213-220312/last_kmsg`。Windows 接管仍未證實。第 20 輪與第 23 輪 AuxOS 可用記憶體分別為 8.46 和 4.57 GiB，尚無分配失敗證據。`warsaw_kdnet_phy_clear=1` 仍需以新 run ID 確認 EFI fixup 和交接後 PHY 狀態。
 
 歷史探針已通過，常駐掛載另行驗證。以下問題集中於 Windows 接管和持久化，未觀察到的風險不記作實機故障。
 
