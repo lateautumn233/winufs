@@ -30,6 +30,7 @@ def check(data, run):
             rb"P0 run [0-9]+: (?:EFI commit before device stop|device stop complete|USB probe timed out)$|"
             rb"Warsaw DBG2\[[0-9]+\] [0-9a-f:]+ [^ ]+ base=0x[0-9a-f]+ OEM=[0-9]+$|"
             rb"KDNET DWC3 (?:map failed: [0-9]+|core and QSCRATCH mapped)$|"
+            rb"ResetSystem type [0-9]+ status 0x[0-9a-f]+ data-size [0-9]+$|"
             rb"efi-exec: Runtime [0-9]+ generation [0-9]+ image 0x[0-9a-f]+ PC 0x[0-9a-f]+: ResetSystem$|"
             rb"boot debugger: [^ ]+ (?:yielded to the EFI image|taken back)$|"
             rb"EFI Runtime [0-9]+ handoff: (?:stopped [0-9]+ DMA producers and "

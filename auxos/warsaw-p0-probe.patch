@@ -27,7 +27,7 @@ index b9ef0ec21..ab1394be8 100644
  	int(*start)(watchdog_device*wd);
  	int(*stop)(watchdog_device*wd);
 diff --git a/kernel/drivers/usb/dwc3/dwc3-host/core.c b/kernel/drivers/usb/dwc3/dwc3-host/core.c
-index 38c94a1b1..63f088313 100644
+index 38c94a1b1..b8914592d 100644
 --- a/kernel/drivers/usb/dwc3/dwc3-host/core.c
 +++ b/kernel/drivers/usb/dwc3/dwc3-host/core.c
 @@ -1,5 +1,6 @@
@@ -37,7 +37,7 @@ index 38c94a1b1..63f088313 100644
  #ifdef CONFIG_FULL_SELFTEST
  #include<kernel/tests/selftest.h>
  #endif
-@@ -760,10 +761,41 @@ static void dwc3_host_debug_restore(device_debug_yield*hook){
+@@ -760,10 +761,42 @@ static void dwc3_host_debug_restore(device_debug_yield*hook){
  	if(r)dev_warn(host->dev,"cannot bring DWC3 back after the boot debugger: %s",strerror(r));
  }
  
@@ -63,10 +63,11 @@ index 38c94a1b1..63f088313 100644
 +	dwc3_host*host=container_of(hook,dwc3_host,debug_yield);
 +	if(strcmp(hook->name,"dwc3@a600000")||host->length<0xc840U)return;
 +	uint8_t*b=host->base;
-+	/* DSTS, DALEPENA, GEVNTCOUNT0 and physical EP2/3 DEPCMD. */
-+	log_info("P0 DWC3 sts=%x eps=%x events=%u out=%x in=%x",
++	/* Read-only register sample. */
++	log_info("P0 DWC3 sts=%x eps=%x events=%u phy=%x dctl=%x pipe=%x out=%x in=%x",
 +		mmio_read32(b+0xc70c),mmio_read32(b+0xc720),
 +		mmio_read32(b+0xc40c)&0xfffcU,
++		mmio_read32(b+0xc200),mmio_read32(b+0xc704),mmio_read32(b+0xc2c0),
 +		mmio_read32(b+0xc82c),mmio_read32(b+0xc83c));
 +	if((mmio_read32(b+0xc720)&8U)!=0)dwc3_p0_in_trb(b);
 +}
@@ -228,3 +229,16 @@ index e00d3cd6a..731fc7287 100644
  	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
  	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
  	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_CPUS,EFI_SUCCESS,0,exit->key);
+diff --git a/kernel/uefi/execution/service.c b/kernel/uefi/execution/service.c
+index e03c63da5..588832afc 100644
+--- a/kernel/uefi/execution/service.c
++++ b/kernel/uefi/execution/service.c
+@@ -109,6 +109,8 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
+ 			status=efi_service_protocol_multiple(image,service,context);
+ 			break;
+ 		case EFI_SVC_RESET_SYSTEM:
++			log_warn("ResetSystem type %u status 0x%"FMT_H64" data-size %"FMT_U64,
++				(uint32_t)cpu->gregs[0],cpu->gregs[1],cpu->gregs[2]);
+ 			efi_domain_record_reset(image->domain,image->domain->mm,cpu->gregs);
+ 			efi_execution_abort(image,cpu->elr,"ResetSystem");
+ 			task_exit(0);

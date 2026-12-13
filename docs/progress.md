@@ -2,6 +2,10 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## 第 24 輪 EFI ResetSystem 診斷未回收
+
+`1797165867` 使用加入 ResetSystem type/status/data-size 日誌的 AuxOS kernel，SHA-256 `6e3b6f05b22861b21fd91defd5912cf4b8451f52a3cf506130a16ac9be290f38`。唯讀載入預檢通過，kexec sandbox 為 216 MiB。已發出切換命令，之後超過六分鐘 ADB 與 Fastboot 均未重新枚舉，USB/IP 主機回報 bus `3-4` 裝置不存在。未取回本輪 AuxOS 日誌，無法確認是否進入 EFI、是否收到 ResetSystem，也沒有 Windows 接管證據。等待確認手機畫面及回收連線後再判讀。未修改 Android 分割區表。kexec 工具、核心與 initrd 按既有流程寫入 Android 的 `/data/local/tmp/kexec` 暫存目錄；本輪未取回 AuxOS 的 UFS 唯讀審計。
+
 ## 第 23 輪 Android kexec 回到 AuxOS
 
 `1797164067` 的 `out/p0/boot23-kmsg.log` 顯示，282.749 秒建立 EFI 開機磁碟，286.185 秒 EFI 呼叫 `ResetSystem`，286.270 秒 AuxOS 收回 DWC3，接著 ADB 重新配置。376.726 秒 USB 探測才超時。未見 ExitBootServices。使用者看到疑似 Recovery 畫面，尚無畫面錯誤碼。
