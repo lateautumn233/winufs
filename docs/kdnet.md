@@ -34,6 +34,29 @@ setsid -f nohup efi run --runtime 2 --debug-yield /mnt/esp/EFI/Boot/bootaa64.efi
 
 AuxOS 原生 DT 提供 UART 和 DWC3 的 DBG2 項。Warsaw 主埠為 `\\_SB_.URS0` 的高速模式，索引 1、類型 8003、子類型 5143、OEM 148 位元組。原生 EFI 僅在交出控制器後檢查 DBG2 視窗並映射 DWC3 與 QSCRATCH。暫時使用直接 DMA 的路徑要求主控制器、獨立的 SID 0x40 與無其他使用者的上下文。若 EFI 返回，重新啟用原本的轉譯。
 
+## DBG2 索引對照
+
+`set-kdnet-bcd.ps1` 接受 `-BusParams 1`（預設）或 `-BusParams 2`，並從離線 `{dbgsettings}` 回讀索引。`listen-kdnet.ps1` 從工作副本的同一份 BCD 讀取 UDP 埠和金鑰。第 20 輪需在獨立工作目錄重現，先用第 19 輪的 BCD 為底，保持兩個 bootdebug 關閉，再執行下列 PowerShell。僅使用私有工作副本，避免在日誌中保留金鑰。
+
+```powershell
+$bcd = '.\media\efi\microsoft\boot\bcd'
+$key = Read-Host 'Private test key'
+bcdedit /store $bcd /set '{default}' debug on
+bcdedit /store $bcd /set '{default}' loadoptions EEM
+bcdedit /store $bcd /set '{dbgsettings}' loadoptions EEM
+bcdedit /store $bcd /set '{default}' dbgtransport kdnet.dll
+bcdedit /store $bcd /set '{dbgsettings}' debugtype NET
+bcdedit /store $bcd /dbgsettings NET HOSTIP:169.254.255.255 PORT:50000 "KEY:$key" | Out-Null
+bcdedit /store $bcd /set '{dbgsettings}' busparams 1
+bcdedit /store $bcd /enum '{dbgsettings}' | Where-Object {$_ -match '^(busparams|loadoptions|debugtype|hostip|port|dhcp)\s'}
+```
+
+這次省略 NODHCP，回讀為 DHCP Yes。基線腳本預期 DHCP No，應分開使用。打包後從該工作目錄啟動監聽，再核對 UDP 50000。測試用固定金鑰不要用於其他環境。
+
+使用者提供的《WinDbg KDNET 操作手冊》第 2 節記錄 Piano 以 `busparams=2` 成功，未記錄該次位址與連接埠。Warsaw 實機 DBG2 索引 1 與 2 均指向 URS0、基址 `0xa600000`。AuxOS 的 `kernel/drivers/usb/dwc3/acpi.c` 分別套用 High Speed 與 SuperSpeed 初始化設定，包含不同的 DCFG、DCTL 及 VBUS 處理。索引 2 不保證實體線路能協商到 SuperSpeed。
+
+對照第十六輪時只改離線副本的 `busparams`，保留金鑰、雙 bootdebug、核心 debug、主機 Auto 及同一條線。分別記錄 EEM 枚舉、Bulk IN 成功位元組與 KD 連線。若要單獨測試核心偵錯，再另做關閉雙 bootdebug 的對照組。
+
 ## 驗收
 
 分別核對 DWC3 交出、主機 `045E:064D` 枚舉、EEM 收發計數、kd.exe 印出的目標版本及暫存器。等待連線訊息或僅有網卡 Up 均不足以驗收。回到 Android 後使用 `python3 scripts/check-p0-log.py <編號> <kmsg 檔>` 核對本輪編號與階段。
@@ -52,5 +75,9 @@ trace-warsaw-ucx.exe 119 > ucx.txt
 工具使用 UCX 即時 ETW，開啟 Default、Rundown 和 HeadersBusTrace，在記憶體依控制器、埠路徑和 Bulk pipe 篩選。沒有啟用 payload 或寫入 ETL。每筆依序記錄 Windows FILETIME 毫秒、端點、送出或完成、USBD 狀態和位元組數。只統計 045E:064D 各段，排除相同連接埠先後出現的 AuxOS 和 Android。確認結尾 stop、lost 和 buffersLost 為零。若中途強制關閉，使用 `logman stop WinufsWarsawUCX -ets` 停止本工具的工作階段。
 
 ## 裝置端取樣
+
+若 `in` 最低四位為 7，最後命令為 UpdateTransfer，其參數不能作為描述符位址。此時不輸出 TRB 欄位，無法據此判斷 IN 端點是否有待傳資料。
+
+`P0 IN` 僅檢查實體端點 3 最後一次成功 StartTransfer 所指的首個 TRB。要求 16 位元組對齊、受管理 RAM 及正常記憶體映射。取樣不追蹤資料指標。`hwo` 表示硬體所有權，`type` 為描述符類型，`remaining` 是長度欄位，`status` 是 TRB 狀態，`high` 表示描述符位址是否高於 4 GiB。首個 TRB 未必仍是目前硬體處理的位置，需和同一時段的 UCX 完成事件對照。
 
 診斷補丁的 Gunyah 看門狗監督執行緒每秒嘗試一次非阻塞取樣，限已交出的 Warsaw 主控制器。在 EFI 交接凍結監督執行緒後取樣結束。搜尋本輪 kmsg 的 `P0 DWC3` 行。欄位 `sts`、`eps`、`events` 對應 DSTS、DALEPENA 和 GEVNTCOUNT0 待處理位元組數。`out` 和 `in` 對應實體端點 2、3 的 DEPCMD，分別對照 USB 0x01 與 0x81。除 events 外皆為十六進位。取樣不會清除事件或寫入端點，單次讀數也無法證明傳輸已完成。

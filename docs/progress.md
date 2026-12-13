@@ -4,6 +4,16 @@
 
 ## 2026-12-13　P0 KDNET USB EEM
 
+- 第十八次 `1797158242` 以第十六次為基準，改為 DBG2 索引 2。雙 bootdebug、核心 debug 開啟，主機 Auto，UDP 50005。ExitBootServices 981 ms。58 筆端點啟用取樣中有 5 筆待處理事件為 4 位元組，事件類型未確認。未見有效 Bulk IN，KD 未連線。
+- 第十九次 `1797158558` 保留索引 2，停用兩個 bootdebug，核心 debug 保留。ExitBootServices 984 ms。交接前 11 筆取樣均為 eps=0。兩段 USB 連線共四筆 Bulk IN 完成均為零，KD 未連線。
+- 第二十次 `1797158898` 使用獨立副本 kd20.img，SHA-256 `41b143bc01f1c96d23a2e08f24f0756c7a313d365ef3b2b100d59019fda4d181`。依提供的指令設定索引 1、UDP 50000、DHCP Yes、顯式 kdnet.dll 及兩處 EEM，保留雙 bootdebug 關閉。確認主機 KD 監聽 50000。ExitBootServices 996 ms，交接前 10 筆 eps=0。兩段 EEM 共四筆 Bulk IN 均零位元組，Android 恢復後的 ADB 完成事件另計。KD 等待連線。三輪均使用唯讀 RAM 映像和 UFS 防寫，Android 開機完成。
+
+第十六次預檢時，Android 長時間執行後，`full_mem_min_pages=8192` 取得 761 MiB，降至 1024 時為 1000 MiB。卸載 kexec_lkm，經授權正常重啟後恢復 8192 門檻，切換前有 9269 MiB、78 段。
+
+- 第十六次 `1797156716` 沿用第十二次 RAM 映像。主機 Auto 模式下四段 EEM 的八筆 Bulk IN 完成均為零位元組，UCX 無事件遺失。啟用後 74 筆取樣均為 `eps=f events=0 out=20107 in=30107`。IN 命令為 UpdateTransfer，故略過描述符讀取。ExitBootServices 耗時 986 ms，KD 未連線。
+
+- 第十七次 `1797157673` 暫設主機標頭為 EEM。80 筆啟用後取樣均為 `in=30106`，首個 TRB 的 hwo、type、remaining 和 status 都是零。不能由此推定整個傳輸環為空。四段 EEM 的八筆 Bulk IN 完成均為零位元組，排除 Android 回來後的 ADB 流量。ExitBootServices 耗時 989 ms，KD 仍等待連線。主機已恢復 Auto，Android 開機完成。
+
 - 使用[獨立偵錯映像](kdnet.md)，來源是 Windows 11 25H2 ARM64 v2 的 WinPE 索引 1。離線檢查 `kdnet.dll` 26100.7705、`kd_8003_5143.dll` 26100.7309、`winload.efi` 26100.8036。從提交後的 WIM 取出 SYSTEM，確認 storufs Start=4。原 BYDJ 副本保持原樣。
 - 第六次沒有可匹配的新日誌。第七次在 USB 交接前增加期限，取得 DWC3 停止逾時紀錄。第八次使用 `6bda573` 排空端點與事件後，成功交給 EFI。主機讀取裝置描述符失敗，AuxOS 回報 SID 0x40 的兩次 SMMU 轉譯故障。
 - 第九次 `1797106995` 使用 `e3ae8a0`，Windows 主機成功枚舉 `045E:064D`，取得 169.254.3.4/16。第十次 `1797107304` 使用 `153e0c4`，確認一致性屬性與重複交接修正，已無先前的 context 49 釋放錯誤。

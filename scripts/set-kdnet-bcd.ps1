@@ -1,4 +1,7 @@
-param([switch]$BootDebug, [switch]$BootManagerDebug, [switch]$KeepKey, [switch]$Eem)
+param(
+    [switch]$BootDebug, [switch]$BootManagerDebug, [switch]$KeepKey, [switch]$Eem,
+    [ValidateSet(1,2)][int]$BusParams = 1
+)
 $ErrorActionPreference = 'Stop'
 $bcd = Join-Path $PSScriptRoot 'media\efi\microsoft\boot\bcd'
 if (!(Test-Path -LiteralPath $bcd -PathType Leaf)) {throw 'Missing offline BCD'}
@@ -26,7 +29,7 @@ if ($BootManagerDebug) {
     Copy-Item "$dir\kd_8003_5143.dll" "$PSScriptRoot\media\efi\boot\kd_8003_5143.dll"
 }
 Set-OfflineBcd /bootdebug '{bootmgr}' $(if ($BootManagerDebug) {'on'} else {'off'})
-Set-OfflineBcd /set '{dbgsettings}' busparams 1
+Set-OfflineBcd /set '{dbgsettings}' busparams $BusParams
 foreach ($id in '{bootmgr}','{default}') {
     if ($Eem) {
         Set-OfflineBcd /set $id loadoptions EEM
@@ -38,7 +41,9 @@ Set-OfflineBcd /debug '{default}' on
 Set-OfflineBcd /bootdebug '{default}' $(if ($BootDebug) {'on'} else {'off'})
 $settings = & bcdedit.exe /store $bcd /enum all
 if ($LASTEXITCODE) {throw 'Cannot read BCD'}
-foreach ($entry in 'busparams\s+1','debugtype\s+NET','hostip\s+169\.254\.255\.255','port\s+50005','dhcp\s+No','debug\s+Yes') {
+$dbg = & bcdedit.exe /store $bcd /enum '{dbgsettings}'
+if ($LASTEXITCODE -or !($dbg -match "^busparams\s+$BusParams\s*$")) {throw 'Unexpected DBG2 index'}
+foreach ($entry in 'debugtype\s+NET','hostip\s+169\.254\.255\.255','port\s+50005','dhcp\s+No','debug\s+Yes') {
     if (!($settings -match "^$entry\s*$")) {throw "BCD verification failed: $entry"}
 }
 foreach ($id in '{bootmgr}','{default}') {
