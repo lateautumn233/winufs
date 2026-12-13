@@ -27,15 +27,38 @@ index b9ef0ec21..ab1394be8 100644
  	int(*start)(watchdog_device*wd);
  	int(*stop)(watchdog_device*wd);
 diff --git a/kernel/drivers/usb/dwc3/dwc3-host/core.c b/kernel/drivers/usb/dwc3/dwc3-host/core.c
-index 38c94a1b1..3d10fbaa9 100644
+index 38c94a1b1..63f088313 100644
 --- a/kernel/drivers/usb/dwc3/dwc3-host/core.c
 +++ b/kernel/drivers/usb/dwc3/dwc3-host/core.c
-@@ -760,10 +760,24 @@ static void dwc3_host_debug_restore(device_debug_yield*hook){
+@@ -1,5 +1,6 @@
+ #define TAG "dwc3-host"
+ #include"dwc3-host.h"
++#include<kernel/mm/memory.h>
+ #ifdef CONFIG_FULL_SELFTEST
+ #include<kernel/tests/selftest.h>
+ #endif
+@@ -760,10 +761,41 @@ static void dwc3_host_debug_restore(device_debug_yield*hook){
  	if(r)dev_warn(host->dev,"cannot bring DWC3 back after the boot debugger: %s",strerror(r));
  }
  
-+/* Only sample status and command registers. Never acknowledge events,
-+ * issue commands, or inspect firmware transfer buffers. */
++/* Only STARTTRANSFER supplies a TRB address. Do not follow data pointers. */
++static void dwc3_p0_in_trb(uint8_t*b){
++	uint32_t cmd=mmio_read32(b+0xc83c);
++	if((cmd&0xf40fU)!=6U)return;
++	uint64_t pa=((uint64_t)mmio_read32(b+0xc838)<<32)|mmio_read32(b+0xc834);
++	if(!pa||(pa&15U)||!mm_physical_managed(pa&~4095ULL,4096)){
++		log_info("P0 IN no managed TRB high=%u",!!(pa>>32));
++		return;
++	}
++	uint32_t*t=(uint32_t*)mm_phys_to_virt(pa);
++	if(!t||!mm_virt_is_normal(t,16))return;
++	uint32_t ctrl=__atomic_load_n(t+3,__ATOMIC_ACQUIRE);
++	uint32_t size=__atomic_load_n(t+2,__ATOMIC_RELAXED);
++	if(cmd!=mmio_read32(b+0xc83c)||ctrl!=__atomic_load_n(t+3,__ATOMIC_ACQUIRE))return;
++	log_info("P0 IN hwo=%u type=%u remaining=%u status=%u high=%u",
++		ctrl&1U,(ctrl>>4)&63U,size&0xffffffU,size>>28,!!(pa>>32));
++}
++
 +static void dwc3_host_p0_sample(device_debug_yield*hook){
 +	dwc3_host*host=container_of(hook,dwc3_host,debug_yield);
 +	if(strcmp(hook->name,"dwc3@a600000")||host->length<0xc840U)return;
@@ -45,6 +68,7 @@ index 38c94a1b1..3d10fbaa9 100644
 +		mmio_read32(b+0xc70c),mmio_read32(b+0xc720),
 +		mmio_read32(b+0xc40c)&0xfffcU,
 +		mmio_read32(b+0xc82c),mmio_read32(b+0xc83c));
++	if((mmio_read32(b+0xc720)&8U)!=0)dwc3_p0_in_trb(b);
 +}
 +
  int dwc3_host_debug_yield_register(dwc3_host*host){
