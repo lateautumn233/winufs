@@ -29,7 +29,7 @@ ExcludeFromSelect = *
 %ManufacturerName% = UkeUfsModels,NTarm64.10.0...16299
 
 [UkeUfsModels.NTarm64.10.0...16299]
-%UkeUfs.DeviceDesc% = UkeUfs_Inst, ACPI\WUF8750
+%UkeUfs.DeviceDesc% = UkeUfs_Inst, ACPI\QCOM24A5
 
 [UkeUfs_Inst.NT]
 CopyFiles = UkeUfs_CopyFiles
