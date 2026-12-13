@@ -2,6 +2,11 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## Warsaw fastboot 直啟
+
+- 第 21 輪 `1797160473` 由 fastboot 暫時啟動，核心日誌在 1.704 秒的 apps-smmu 探測中斷，隨後回到 Android。
+- 第 22 輪 `1797160624` 補上 `arm_smmu.handoff=1` 後進入 AuxOS。確認 UFS 探測前防寫、kd20.img 回讀、loop0 和 ESP 唯讀。EFI 執行 bootaa64.efi，DWC3 SID 0x40 使用 context 3。停止 20 個 DMA 來源和 7 顆次要 CPU 後完成 ExitBootServices（1004 ms）。已記錄準備跳轉 EL1，尚無 WinPE 核心或桌面證據。主機枚舉 045E:064D，兩筆 Bulk IN 分別以 c0000011 和 c0010000 完成，皆零位元組。UCX 無事件遺失，UDP 50000 的 KD 未握手。Android 和 ADB 已恢復。全程未刷寫分割區或變更分割區表。
+
 ## 2026-12-13　P0 KDNET USB EEM
 
 - 第十八次 `1797158242` 以第十六次為基準，改為 DBG2 索引 2。雙 bootdebug、核心 debug 開啟，主機 Auto，UDP 50005。ExitBootServices 981 ms。58 筆端點啟用取樣中有 5 筆待處理事件為 4 位元組，事件類型未確認。未見有效 Bulk IN，KD 未連線。

@@ -1,5 +1,7 @@
 # Warsaw 的 KDNET USB EEM
 
+[零收包排查與來源](kdnet-research.md)
+
 [進度](progress.md) · [問題](issues.md) · [離線映像](offline.md)
 
 ## 偵錯媒體
@@ -18,6 +20,17 @@
 
 3. 安全複製 media 至 Linux 的 `out/kd/media`。在主機執行 `umask 077` 和 `scripts/make-p0-disk.sh out/kd/media out/kd/kd.img`，核對兩端 SHA-256。BCD、鏡像、偵錯器命令列和原始日誌均視為敏感資料，不納入 Git。
 4. 執行 `./listen-kdnet.ps1`，確認 UDP 50005 由對應的 kd.exe 監聽。預設 600 秒後結束。設定為 NET、169.254.255.255、DHCP No、busparams 1。Windows USBNet 的 EEM 裝置應由直接接線的開發機持有。不要將它轉發到 Linux，也不要關閉全機防火牆。
+
+## Fastboot 暫時啟動 AuxOS
+
+第 22 輪使用 `out/warsaw/build-kd/kernel.kern` 經 gzip -1 壓縮，附上從 `~/kexec/tmp/direct-ufs/Image.gz-dtb` 提取並核對型號為 Warsaw SM8750 的 DTB。合併檔 `out/warsaw/aux21.gz-dtb` 的 SHA-256 為 `04f1a5466ec4ea510cfb63ed53d73d4e2ad7483f9e8f1c883a376cca56271e66`。取得實機授權且確認 DroidVM 停止、手機進入 bootloader、序號一致後，在持有 fastboot 介面的主機執行。
+
+```sh
+run_id=$(date +%s)
+fastboot -s PHONE-SERIAL boot out/warsaw/aux21.gz-dtb out/warsaw/build-kd/initramfs.cpio --cmdline "arm_smmu.handoff=1 panic=10 earlycon=msm-geni,0xa9c000 bootserial=ramoops qcom_ufs.readonly=1 warsaw_kdnet=1 efi_trace_errors p0_watchdog_run=$run_id"
+```
+
+核對 AuxOS ADB 和 UFS 防寫後沿用 RAM 映像流程。直啟只替換 Android 到 AuxOS 的第一段，AuxOS 內部 EFI 仍用 native kexec handoff。直啟沒有 Android kexec_lkm 分界，回收時需對照本輪編號、啟動參數與 EFI commit。
 
 ## USB 交接
 
