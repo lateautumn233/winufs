@@ -12,6 +12,8 @@
 
 `scripts/check-dbg2.py --log out/p0/boot23-kmsg.log` 驗證兩筆 URS0 的 148 位元組 OEM 資料，分別為 core 0 的 HS 和 SS，各三筆修正。未開 PHY 清除，三次取樣均為 `GUSB2PHYCFG=0x00102400`，位元 6、8 已為零。未驗證交接後狀態。
 
+診斷補丁已加上可選 `warsaw_kdnet_phy_clear=1`，對 HS/SS OEM fixup 追加 `0xc200 &= 0xfffffebf`，遮罩會清 bit 6、8；DBG2 實際序列化資料也會逐位元組記錄。離線檢查得到預期四筆 fixup。第 23、24 輪都設為 `warsaw_kdnet_phy_clear=0`，且基線取樣的兩個目標位元已為零，故硬體啟用此修正後的結果仍待測。
+
 ## Warsaw fastboot 直啟
 
 - 第 21 輪 `1797160473` 由 fastboot 暫時啟動，核心日誌在 1.704 秒的 apps-smmu 探測中斷，隨後回到 Android。

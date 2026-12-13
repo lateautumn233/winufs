@@ -24,18 +24,19 @@ index 510926bb2..e1ac64f73 100644
  extern bool blk_disk_media_present(gendisk*disk);
  /* Zero denotes an untracked disk; never manufacture a media identity for it. */
 diff --git a/kernel/drivers/base/acpi/dt/dbg2.c b/kernel/drivers/base/acpi/dt/dbg2.c
-index cd63b2709..9e253e3c0 100644
+index cd63b2709..69c00ffcf 100644
 --- a/kernel/drivers/base/acpi/dt/dbg2.c
 +++ b/kernel/drivers/base/acpi/dt/dbg2.c
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  
  #include"acpi-dt.h"
  #include<stdlib.h>
++#include<stdio.h>
 +#include<kernel/core/log.h>
  
  #define DBG2_INFO_SIZE 22U
  #define DBG2_GAS_SIZE 12U
-@@ -82,6 +83,7 @@ int acpi_dt_build_dbg2(acpi_dt_context*context,acpi_dt_table*table){
+@@ -82,6 +84,7 @@ int acpi_dt_build_dbg2(acpi_dt_context*context,acpi_dt_table*table){
  	for(size_t i=0;i<ports->count;i++){
  		const acpi_dt_dbg2_port*port=ports->entries+i;
  		if(!port->windows||port->windows>DBG2_MAX_WINDOWS||!port->name||(port->oem_size&&!port->oem_data))return EINVAL;
@@ -43,6 +44,34 @@ index cd63b2709..9e253e3c0 100644
  		size_t entry=DBG2_ENTRY_SIZE(port->windows,copy_name(NULL,port->name))+port->oem_size;
  		if(entry>UINT16_MAX)return E2BIG;
  		length+=entry;
+@@ -91,7 +94,26 @@ int acpi_dt_build_dbg2(acpi_dt_context*context,acpi_dt_table*table){
+ 	put32(bytes,36+DBG2_TABLE_PAYLOAD);
+ 	put32(bytes+4,(uint32_t)ports->count);
+ 	uint8_t*at=bytes+DBG2_TABLE_PAYLOAD;
+-	for(size_t i=0;i<ports->count;i++)at+=emit_entry(at,ports->entries+i);
++	for(size_t i=0;i<ports->count;i++){
++		const acpi_dt_dbg2_port*port=ports->entries+i;
++		size_t entry_size=emit_entry(at,port);
++		uint16_t name_size=(uint16_t)(at[4]|((uint16_t)at[5]<<8));
++		uint16_t oem_size=(uint16_t)(at[8]|((uint16_t)at[9]<<8));
++		uint16_t oem_offset=(uint16_t)(at[10]|((uint16_t)at[11]<<8));
++		if(oem_size){
++			const uint8_t*oem=at+oem_offset;
++			log_info("DBG2 actual[%zu] entry=%zu name=%u oem_offset=%u oem_size=%u",
++				i,entry_size,name_size,oem_offset,oem_size);
++			for(size_t j=0;j<oem_size;j+=16){
++				char hex[16*3+1];
++				size_t n=MIN((size_t)16,oem_size-j);
++				for(size_t k=0;k<n;k++)(void)snprintf(hex+k*3,4,"%02x ",oem[j+k]);
++				hex[n*3-1]=0;
++				log_info("DBG2 actual[%zu]+%03zx %s",i,j,hex);
++			}
++		}
++		at+=entry_size;
++	}
+ 	memcpy(table->signature,"DBG2",4);
+ 	table->revision=1;
+ 	table->data=bytes;
 diff --git a/kernel/drivers/soc/iommu/arm-smmu/arm-smmu.h b/kernel/drivers/soc/iommu/arm-smmu/arm-smmu.h
 index 3bfad8351..c8afd2e9d 100644
 --- a/kernel/drivers/soc/iommu/arm-smmu/arm-smmu.h
@@ -187,6 +216,60 @@ index c19d32bc8..1f622abac 100644
  static int loop_geometry(file*backing,const struct loop_config*config,
  	unsigned*block_out,uint64_t*bytes_out){
  	size_t file_size;
+diff --git a/kernel/drivers/usb/dwc3/acpi.c b/kernel/drivers/usb/dwc3/acpi.c
+index 793526883..778bebd3a 100644
+--- a/kernel/drivers/usb/dwc3/acpi.c
++++ b/kernel/drivers/usb/dwc3/acpi.c
+@@ -2,6 +2,7 @@
+ /* DWC3 USB controllers: role-switch (URSn) or host-only xHCI (XHCn). */
+ 
+ #include<kernel/soc/qcom/acpi.h>
++#include<kernel/core/cmdline.h>
+ #include<stdio.h>
+ 
+ #define USB_ROLE_SWITCH_HID "QCOM0D8B"
+@@ -140,12 +141,32 @@ _Static_assert(sizeof(usb_debug_oem_data)==148,"USB debug OEM data is 148 bytes"
+ 	{0,2,0,0xf88b4,0,0x00000deb}, \
+ }
+ 
+-static const usb_debug_oem_data usb_debug_oem[]={
++static const usb_debug_oem_data usb_debug_oem_default[]={
+ 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_HIGH_SPEED,.usb_core=0},
+ 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_HIGH_SPEED,.usb_core=1},
+ 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_SUPER_SPEED,.usb_core=0},
+ 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_SUPER_SPEED,.usb_core=1},
+ };
++static usb_debug_oem_data usb_debug_oem[ARRAYLEN(usb_debug_oem_default)];
++static bool usb_debug_oem_ready;
++static bool warsaw_kdnet_phy_clear;
++REGISTER_CMDLINE(warsaw_kdnet_phy_clear){
++	.key="warsaw_kdnet_phy_clear=",.type=cmd_cb_bool,
++	.target.boolean=&warsaw_kdnet_phy_clear,.val_len=sizeof(warsaw_kdnet_phy_clear),
++};
++
++static void usb_debug_oem_prepare(void){
++	if(usb_debug_oem_ready)return;
++	memcpy(usb_debug_oem,usb_debug_oem_default,sizeof(usb_debug_oem));
++	if(warsaw_kdnet_phy_clear){
++		usb_debug_fixup fixup={0,1,0,0xc200,0xfffffebfU,0};
++		for(unsigned i=0;i<2;i++){
++			usb_debug_oem[i].fixups[3]=fixup;
++			usb_debug_oem[i].write_count=4;
++		}
++	}
++	usb_debug_oem_ready=true;
++}
+ 
+ #define USB_DSM_HOST_UUID "ce2ee385-00e6-48cb-9f05-2edb927c4899"
+ #define USB_DSM_UFN_UUID_20 "fe56cfeb-49d5-4378-a8a2-2978dbe54ad2"
+@@ -163,6 +184,7 @@ static bool usb_is_controller(const void*fdt,int node){
+ }
+ 
+ static void usb_begin(aml_bytes*scope,acpi_dt_context*context){
++	usb_debug_oem_prepare();
+ 	usb_count=0;
+ 	usb_claimed=0;
+ }
 diff --git a/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c b/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c
 index c27fb9512..ea899455f 100644
 --- a/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c

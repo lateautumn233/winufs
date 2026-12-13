@@ -4,7 +4,7 @@
 
 ## 第 23 輪 EFI 提前重設（I01）
 
-AuxOS 的 `kernel/uefi/execution/service.c` 在處理 `EFI_SVC_RESET_SYSTEM` 時記錄請求、終止 EFI 執行並呼叫 `task_exit(0)`。退出碼 0 不能證明 Windows 已接手。需要取得 reset type、status 和畫面錯誤碼。第 20 輪與第 23 輪 AuxOS 可用記憶體分別為 8.46 和 4.57 GiB，尚無分配失敗證據。第 24 輪加入核心參數日誌後 ADB/Fastboot 未在六分鐘內重現，缺少本輪 kmsg，尚不能確認已到 EFI。待手機畫面可見且取回日誌後再復測。
+AuxOS 的 `kernel/uefi/execution/service.c` 在處理 `EFI_SVC_RESET_SYSTEM` 時記錄請求、終止 EFI 執行並呼叫 `task_exit(0)`。退出碼 0 不能證明 Windows 已接手。需要取得 reset type、status 和畫面錯誤碼。第 20 輪與第 23 輪 AuxOS 可用記憶體分別為 8.46 和 4.57 GiB，尚無分配失敗證據。第 24 輪加入核心參數日誌後 ADB/Fastboot 未在六分鐘內重現，缺少本輪 kmsg，尚不能確認已到 EFI。待手機畫面可見且取回日誌後再復測。 同時以新 run ID 開啟 `warsaw_kdnet_phy_clear=1`，確認 EFI 產生四筆 fixup 並取得交接後 PHY 狀態。
 
 歷史探針已通過，常駐掛載另行驗證。以下問題集中於 Windows 接管和持久化，未觀察到的風險不記作實機故障。
 
