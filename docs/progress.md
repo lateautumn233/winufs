@@ -2,13 +2,21 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## 第 26 輪取得 EFI caller LR
+
+`1797169179` 使用記錄 EFI trap ELR 與 caller LR 的診斷核心，SHA-256 `ae3691318daea8a2e3411dc4e085c609c2c01eb45517f58e1b153ebcb5240639`。AuxOS RAM staging 的 `p0-copy` 回讀驗證通過，loop0 和 ESP 都是唯讀；UFS 防寫在裝置探測前生效。使用 Android kexec，未使用 Fastboot。
+
+`~/kexec/tmp/auxlog-1213-215222/aux.log` 顯示 EFI 開機磁碟在 528.071 秒建立。11 次 EFI service trap 的最後一筆是 service 132（provider method），已返回。ELR 為 `0x8cc141030`，caller LR 為 `0x8cc1db980`。每秒樣本直到 622.969 秒 probe 超時都保持不變，沒有 ResetSystem 或 ExitBootServices 記錄。手機自動回到 Android。
+
+caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub。下一步需取得當輪 EFI loaded-image base，計算 LR 對應 RVA，再對照 `bootaa64.efi` 反組譯定位。
+
 ## 第 25 輪 EFI 停止發出服務呼叫
 
 `1797168333` 使用新增 EFI service 進度樣本的診斷核心，SHA-256 `0ecbd02ef1062ba474d9fe5ca6e5f78aa44d2045a2d448e73107311eae79de32`。AuxOS ADB staging 的 `p0-copy` 回讀雜湊通過，loop0 和 FAT32 ESP 皆唯讀；核心日誌確認 UFS 防寫先於裝置探測啟用。使用 Android kexec，沒有用 Fastboot。
 
 從 `~/kexec/tmp/auxlog-1213-213423/aux.log` 取回的日誌顯示，EFI 開機磁碟在 314.777 秒建立。接下來每秒樣本都維持在 11 次 EFI service trap，最後一個是 service 132（provider method），且該次已返回。之後約 94 秒沒有新的 service trap。這輪沒有 `ResetSystem` 記錄，也沒有 ExitBootServices 或 Windows 接管證據。P0 USB probe 在 409.629 秒超時，手機自動回到 Android。
 
-這表示目前觀察到的停滯點在最後一次 EFI provider method 返回之後、下一次 EFI service trap 之前。樣本尚未讀取 loader 的指令位址，無法判斷 EFI 程式仍在執行或卡住。已擴充檢查器以辨識進度樣本；下一輪會記錄最後呼叫的返回位址和 PC，以定位 loader 的停止位置。
+這表示目前觀察到的停滯點在最後一次 EFI provider method 返回之後、下一次 EFI service trap 之前。service call progress 樣本已確認後續沒有 trap；第 26 輪再讀取 LR/ELR，取得映像內返回位置候選。尚未換算 RVA 或定位停滯指令。
 
 ## 第 24 輪 EFI ResetSystem 日誌回收
 
