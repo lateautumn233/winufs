@@ -671,6 +671,7 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
 
     UkeUfsRegWrite(Ext, UFS_REG_HCE, UFS_HCE_ENABLE);
     Ext->ControllerStopped = FALSE;
+    StorPortStallExecution(100u);
     if (!UkeUfsPollReg(Ext, UFS_REG_HCE, UFS_HCE_ENABLE, UFS_HCE_ENABLE, 100u, NULL, AtPassive)) {
         Ext->Telemetry.Reserved = 1002u;
         UkeUfsSaveTelemetry(Ext, AtPassive);
@@ -700,26 +701,30 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
     UkeUfsRegWrite(Ext, UFS_QCOM_REG_SYS1CLK_1US, SM8750_CORE_MHZ);
     Ext->Telemetry.Sys1ClkAfter = UkeUfsRegRead(Ext, UFS_QCOM_REG_SYS1CLK_1US);
 
-    UkeUfsRegWrite(Ext, UFS_REG_UTRLBA, (ULONG)(Ext->PoolPhys.QuadPart & 0xFFFFFC00ull));
-    UkeUfsRegWrite(Ext, UFS_REG_UTRLBAU, (ULONG)(Ext->PoolPhys.QuadPart >> 32));
-    {
-        uint64_t tmrlPhys = (uint64_t)Ext->PoolPhys.QuadPart + 1024ull;
-        UkeUfsRegWrite(Ext, UFS_REG_UTMRLBA, (ULONG)(tmrlPhys & 0xFFFFFC00ull));
-        UkeUfsRegWrite(Ext, UFS_REG_UTMRLBAU, (ULONG)(tmrlPhys >> 32));
-    }
-
     UkeUfsConfigureVendorClocks(Ext, AtPassive);
     UkeUfsRegWrite(Ext, UFS_QCOM_REG_UFS_CFG2,
                    UkeUfsRegRead(Ext, UFS_QCOM_REG_UFS_CFG2) | 0xFFu);
     required = (UkeUfsRegRead(Ext, UFS_REG_HCS) & UFS_HCS_DP) ? 1u : 2u;
     for (tries = 1u; tries <= 4u; ++tries) {
+        ULONG result;
         Ext->Telemetry.LinkStartupTries = tries;
-        BOOLEAN started = UkeUfsSendUic(Ext, UFS_UIC_DME_LINKSTARTUP, 0u, 0u, 0u, NULL, NULL, AtPassive);
+        BOOLEAN started = UkeUfsSendUic(Ext, UFS_UIC_DME_LINKSTARTUP, 0u, 0u, 0u, &result, NULL, AtPassive);
+        Ext->Telemetry.Reserved = (required << 24) | (completed << 16) | (result & 0xffffu);
         UkeUfsDelayMs(2u, AtPassive);
         hcs = UkeUfsRegRead(Ext, UFS_REG_HCS);
         Ext->Telemetry.LinkHcs = hcs;
         if (started && (hcs & UFS_HCS_DP) != 0u && ++completed == required) {
             break;
+        }
+        if (!started && tries < 4u) {
+            if (!UkeUfsStopController(Ext)) break;
+            UkeUfsRegWrite(Ext, UFS_REG_IS, 0xffffffffu);
+            UkeUfsRegWrite(Ext, UFS_REG_HCE, UFS_HCE_ENABLE);
+            Ext->ControllerStopped = FALSE;
+            StorPortStallExecution(100u);
+            if (!UkeUfsPollReg(Ext, UFS_REG_HCE, UFS_HCE_ENABLE, UFS_HCE_ENABLE, 100u, NULL, AtPassive)) break;
+            UkeUfsDisableAhit(Ext);
+            UkeUfsConfigureVendorClocks(Ext, AtPassive);
         }
         UkeUfsDelayMs(10u, AtPassive);
     }
@@ -727,6 +732,21 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
         (VOID)UkeUfsStopController(Ext);
         UkeUfsSaveTelemetry(Ext, AtPassive);
         return FALSE;
+    }
+
+    Ext->Telemetry.Reserved = 0;
+    if ((Ext->Telemetry.Cap & UFS_CAP_MCQ) && (UkeUfsRegRead(Ext, UFS_REG_MEM_CFG) & 1u)) {
+        Ext->Telemetry.Reserved = 1004u;
+        (VOID)UkeUfsStopController(Ext);
+        UkeUfsSaveTelemetry(Ext, AtPassive);
+        return FALSE;
+    }
+    UkeUfsRegWrite(Ext, UFS_REG_UTRLBA, (ULONG)(Ext->PoolPhys.QuadPart & 0xFFFFFC00ull));
+    UkeUfsRegWrite(Ext, UFS_REG_UTRLBAU, (ULONG)(Ext->PoolPhys.QuadPart >> 32));
+    {
+        uint64_t tmrlPhys = (uint64_t)Ext->PoolPhys.QuadPart + 1024ull;
+        UkeUfsRegWrite(Ext, UFS_REG_UTMRLBA, (ULONG)(tmrlPhys & 0xFFFFFC00ull));
+        UkeUfsRegWrite(Ext, UFS_REG_UTMRLBAU, (ULONG)(tmrlPhys >> 32));
     }
 
     UkeUfsRegWrite(Ext, UFS_REG_UTRLRSR, 1u);
