@@ -2,6 +2,10 @@
 
 [主計畫](plan.md) · [進度](progress.md) · [儲存設計](storage.md)
 
+## 第 23 輪 EFI 提前重設（I01）
+
+AuxOS 的 `kernel/uefi/execution/service.c` 在處理 `EFI_SVC_RESET_SYSTEM` 時記錄請求、終止 EFI 執行並呼叫 `task_exit(0)`。退出碼 0 不能證明 Windows 已接手。需要取得 reset type、status 和畫面錯誤碼。第 20 輪與第 23 輪 AuxOS 可用記憶體分別為 8.46 和 4.57 GiB，尚無分配失敗證據。優先在相同映像和較多記憶體下以 Android kexec 複測，再比較 PHY 設定。
+
 歷史探針已通過，常駐掛載另行驗證。以下問題集中於 Windows 接管和持久化，未觀察到的風險不記作實機故障。
 
 | 編號 | 影響 | 待確認事項 | 關閉條件 |

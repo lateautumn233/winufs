@@ -2,6 +2,12 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
+## 第 23 輪 Android kexec 回到 AuxOS
+
+`1797164067` 的 `out/p0/boot23-kmsg.log` 顯示，282.749 秒建立 EFI 開機磁碟，286.185 秒 EFI 呼叫 `ResetSystem`，286.270 秒 AuxOS 收回 DWC3，接著 ADB 重新配置。376.726 秒 USB 探測才超時。未見 ExitBootServices。使用者看到疑似 Recovery 畫面，尚無畫面錯誤碼。
+
+`scripts/check-dbg2.py --log out/p0/boot23-kmsg.log` 驗證兩筆 URS0 的 148 位元組 OEM 資料，分別為 core 0 的 HS 和 SS，各三筆修正。未開 PHY 清除，三次取樣均為 `GUSB2PHYCFG=0x00102400`，位元 6、8 已為零。未驗證交接後狀態。
+
 ## Warsaw fastboot 直啟
 
 - 第 21 輪 `1797160473` 由 fastboot 暫時啟動，核心日誌在 1.704 秒的 apps-smmu 探測中斷，隨後回到 Android。
