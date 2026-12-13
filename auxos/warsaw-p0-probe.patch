@@ -11,14 +11,15 @@ index b9df0bd76..1cdecd53f 100644
  	device_debug_yield*next;
  	bool registered;
 diff --git a/include/kernel/soc/watchdog.h b/include/kernel/soc/watchdog.h
-index b9ef0ec21..ab1394be8 100644
+index b9ef0ec21..4e9c469b7 100644
 --- a/include/kernel/soc/watchdog.h
 +++ b/include/kernel/soc/watchdog.h
-@@ -35,6 +35,11 @@ typedef enum watchdog_reboot_operation{
+@@ -35,6 +35,12 @@ typedef enum watchdog_reboot_operation{
  
  extern watchdog_reboot_operation watchdog_reboot_action(kern_reboot_mode mode,bool final,unsigned flags);
  
 +extern void watchdog_p0_probe_begin(void);
++extern void watchdog_p0_efi_sample(void);
 +extern void watchdog_p0_usb_sample(void);
 +extern void watchdog_p0_usb_begin(void);
 +extern uint32_t p0_watchdog_run;
@@ -81,7 +82,7 @@ index 38c94a1b1..b8914592d 100644
  	};
  	return device_debug_yield_register(&host->debug_yield);
 diff --git a/kernel/drivers/watchdog/core.c b/kernel/drivers/watchdog/core.c
-index dd14ad2c8..e1b1601fe 100644
+index dd14ad2c8..224a206c8 100644
 --- a/kernel/drivers/watchdog/core.c
 +++ b/kernel/drivers/watchdog/core.c
 @@ -21,6 +21,17 @@
@@ -102,7 +103,7 @@ index dd14ad2c8..e1b1601fe 100644
  static spinlock watchdog_lock=spinlock_initiator;
  static watchdog_device*watchdogs;
  static spinlock pretimeout_lock=spinlock_initiator;
-@@ -254,6 +265,13 @@ static int watchdog_supervisor(void*arg){
+@@ -254,6 +265,15 @@ static int watchdog_supervisor(void*arg){
  			log_print(LOG_WARNING,line);
  			break;
  		}
@@ -111,12 +112,14 @@ index dd14ad2c8..e1b1601fe 100644
 +			log_warn("P0 run %u: USB probe timed out",p0_watchdog_run);
 +			break;
 +		}
-+		if(deadline&&wd->name&&!strcmp(wd->name,"gunyah-wdt"))
++		if(deadline&&wd->name&&!strcmp(wd->name,"gunyah-wdt")){
++			watchdog_p0_efi_sample();
 +			watchdog_p0_usb_sample();
++		}
  		unsigned stalled=ticks?watchdog_stalled_cpu(ticks):UINT_MAX;
  		if(stalled!=UINT_MAX){
  			if(missing!=stalled){
-@@ -307,12 +325,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
+@@ -307,12 +327,25 @@ static void watchdog_handoff_release(device_handoff_participant*participant,void
   * task is frozen by now, the supervisor between pings, so the lock is free
   * and is not taken.
   */
@@ -230,10 +233,27 @@ index e00d3cd6a..731fc7287 100644
  	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
  	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_STOP_CPUS,EFI_SUCCESS,0,exit->key);
 diff --git a/kernel/uefi/execution/service.c b/kernel/uefi/execution/service.c
-index e03c63da5..588832afc 100644
+index e03c63da5..9668b338a 100644
 --- a/kernel/uefi/execution/service.c
 +++ b/kernel/uefi/execution/service.c
-@@ -109,6 +109,8 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
+@@ -5,6 +5,16 @@
+ #include"../providers/provider-private.h"
+ #include"service-trace.h"
+ #include"service-delay.h"
++#include<kernel/soc/watchdog.h>
++
++// One packed sample, no references to the EFI domain after teardown.
++static uint64_t p0_progress;
++static uint32_t p0_calls;
++void watchdog_p0_efi_sample(void){
++	uint64_t sample=__atomic_load_n(&p0_progress,__ATOMIC_RELAXED);
++	if(sample)log_info("P0 run %u: EFI calls=%u svc=%u returned=%u",p0_watchdog_run,
++		(unsigned)(sample>>32),(unsigned)(sample>>1)&0xffffU,(unsigned)(sample&1));
++}
+ #if defined(HAVE_cpu_context_aarch64)
+ #include"boot-exit-private.h"
+ #endif
+@@ -109,6 +119,8 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
  			status=efi_service_protocol_multiple(image,service,context);
  			break;
  		case EFI_SVC_RESET_SYSTEM:
@@ -242,3 +262,22 @@ index e03c63da5..588832afc 100644
  			efi_domain_record_reset(image->domain,image->domain->mm,cpu->gregs);
  			efi_execution_abort(image,cpu->elr,"ResetSystem");
  			task_exit(0);
+@@ -167,8 +179,18 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
+ 
+ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
+ 	efi_execution*image=container_of(binding,efi_execution,binding);
++	uint64_t sample=0;
++#if defined(HAVE_cpu_context_aarch64)
++	if(p0_watchdog_run&&image->kind==EFI_EXECUTION_IMAGE&&
++		(context->arm64.esr&0xffff)==EFI_SVC_IMMEDIATE&&context->arm64.x8<EFI_SVC_COUNT){
++		uint32_t count=__atomic_add_fetch(&p0_calls,1,__ATOMIC_RELAXED);
++		sample=((uint64_t)count<<32)|(context->arm64.x8<<1);
++		__atomic_store_n(&p0_progress,sample,__ATOMIC_RELAXED);
++	}
++#endif
+ 	efi_service_trace_call call=efi_service_trace_enter(image,owner,context);
+ 	bool handled=dispatch_service(binding,owner,context);
++	if(sample)__atomic_compare_exchange_n(&p0_progress,&sample,sample|1,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+ 	if(handled)image->service_resume=true;
+ 	efi_service_trace_return(call,image,owner,context);
+ 	return handled;

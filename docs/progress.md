@@ -2,9 +2,17 @@
 
 [主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
 
-## 第 24 輪 EFI ResetSystem 診斷未回收
+## 第 25 輪 EFI 停止發出服務呼叫
 
-`1797165867` 使用加入 ResetSystem type/status/data-size 日誌的 AuxOS kernel，SHA-256 `6e3b6f05b22861b21fd91defd5912cf4b8451f52a3cf506130a16ac9be290f38`。唯讀載入預檢通過，kexec sandbox 為 216 MiB。已發出切換命令，之後超過六分鐘 ADB 與 Fastboot 均未重新枚舉，USB/IP 主機回報 bus `3-4` 裝置不存在。未取回本輪 AuxOS 日誌，無法確認是否進入 EFI、是否收到 ResetSystem，也沒有 Windows 接管證據。等待確認手機畫面及回收連線後再判讀。未修改 Android 分割區表。kexec 工具、核心與 initrd 按既有流程寫入 Android 的 `/data/local/tmp/kexec` 暫存目錄；本輪未取回 AuxOS 的 UFS 唯讀審計。
+`1797168333` 使用新增 EFI service 進度樣本的診斷核心，SHA-256 `0ecbd02ef1062ba474d9fe5ca6e5f78aa44d2045a2d448e73107311eae79de32`。AuxOS ADB staging 的 `p0-copy` 回讀雜湊通過，loop0 和 FAT32 ESP 皆唯讀；核心日誌確認 UFS 防寫先於裝置探測啟用。使用 Android kexec，沒有用 Fastboot。
+
+從 `~/kexec/tmp/auxlog-1213-213423/aux.log` 取回的日誌顯示，EFI 開機磁碟在 314.777 秒建立。接下來每秒樣本都維持在 11 次 EFI service trap，最後一個是 service 132（provider method），且該次已返回。之後約 94 秒沒有新的 service trap。這輪沒有 `ResetSystem` 記錄，也沒有 ExitBootServices 或 Windows 接管證據。P0 USB probe 在 409.629 秒超時，手機自動回到 Android。
+
+這表示目前觀察到的停滯點在最後一次 EFI provider method 返回之後、下一次 EFI service trap 之前。樣本尚未讀取 loader 的指令位址，無法判斷 EFI 程式仍在執行或卡住。已擴充檢查器以辨識進度樣本；下一輪會記錄最後呼叫的返回位址和 PC，以定位 loader 的停止位置。
+
+## 第 24 輪 EFI ResetSystem 日誌回收
+
+`1797165867` 使用加入 ResetSystem type/status/data-size 日誌的 AuxOS kernel，SHA-256 `6e3b6f05b22861b21fd91defd5912cf4b8451f52a3cf506130a16ac9be290f38`。回收的 `~/kexec/tmp/auxlog-1213-211108/aux.log` 顯示 EFI 開機磁碟在 1283.032 秒建立，之後 DWC3 host 持續運行至 1376.948 秒 USB probe 超時。沒有 `ResetSystem` 或 ExitBootServices 記錄，仍無 Windows 接管證據。先前文件所記「未回收」已更正。
 
 ## 第 23 輪 Android kexec 回到 AuxOS
 
