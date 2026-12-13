@@ -18,3 +18,7 @@ go build -ldflags="-s -w" -o ip.exe ip.go
 以已配置 Warsaw-SSH 防火牆規則、限定來源 169.254.3.4 的 WinPE 為基底。將兩個 EXE、boot52.cmd 和唯一授權的 ECDSA 公鑰 authorized_keys 放在映像的 X:\ssh。以 pe52.cmd 取代 Windows\System32\startnet.cmd。沿用原有的 KDNET BCD 和 UFS 防寫設定。
 
 主機使用手機顯示的 WinPE IP，必要時將此目的位址的 /32 路由指向 KDNET 介面。執行單一命令時使用 ssh -n 避免等待標準輸入。
+
+## 自動取得 WinPE 位址
+
+同樣以 Windows ARM64 目標編譯 `go build -o announce.exe announce.go`，將 announce.exe 放到映像的 X:\ssh。boot52.cmd 啟動 SSH 後會向 169.254.3.4 的 UDP 50052 回報三分鐘。偵錯主機在 KDNET 介面就緒後以系統管理員執行 `./wait-pe.ps1`。接收端核對來源介面和 Warsaw 的鄰居 MAC，設定暫時的 /32 路由，輸出 WinPE 位址並關閉 UDP 規則。位址回報不能取代 SSH 主機金鑰驗證。
