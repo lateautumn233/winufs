@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Run PowerShell on the Windows debug host, or copy files to it.
+
+  host.py ps [ARGS...] < script.ps1      run stdin; ARGS are passed to it as $args / param()
+  host.py run FILE.ps1 [ARGS...]         run a local script file with arguments
+  host.py put SRC... [--to DIR]          scp to D:/winufs/remote/pe46/ (or DIR)
+
+Working directory on the host: D:\\winufs\\remote\\pe46 (override with WINUFS_HOST_DIR); PYTHONPATH points at its
+deps\\ (pyfatfs). Password: $WINUFS_HOST_PASS or ~/.config/winufs/host.pass (mode 600, never in the repo).
+Host: $WINUFS_HOST (default user@debug-host). Lines that look like keys are dropped from the output.
+"""
+import base64
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOST = os.environ.get('WINUFS_HOST', 'user@debug-host')
+WORKDIR = os.environ.get('WINUFS_HOST_DIR', r'D:\winufs\remote\pe46')
+
+
+def password():
+    if os.environ.get('WINUFS_HOST_PASS'):
+        return os.environ['WINUFS_HOST_PASS']
+    p = Path.home() / '.config/winufs/host.pass'
+    if not p.exists():
+        sys.exit(f'no debug host password: set WINUFS_HOST_PASS or create {p} (chmod 600)')
+    return p.read_text().strip()
+
+
+def ps_quote(a):
+    return "'" + a.replace("'", "''") + "'"
+
+
+def run_ps(body, args):
+    script = base64.b64encode(body.encode()).decode()
+    ps = ("$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; "
+          f"Set-Location {ps_quote(WORKDIR)}; $env:PYTHONPATH=\"$pwd\\deps\"; $env:PYTHONWARNINGS='ignore'; "
+          f"$__s=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}'))); "
+          "& $__s " + ' '.join(ps_quote(a) for a in args))
+    env = dict(os.environ, SSHPASS=password())
+    # the Windows command line is limited to 8191 characters: only a bootstrap goes there, the script via stdin
+    boot = 'Invoke-Expression ([Console]::In.ReadToEnd())'
+    cmd = ['sshpass', '-e', 'ssh', '-o', 'ConnectTimeout=6', HOST,
+           'powershell -NoProfile -NonInteractive -EncodedCommand ' + base64.b64encode(boot.encode('utf-16le')).decode()]
+    r = subprocess.run(cmd, input=ps.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    try:
+        text = r.stdout.decode('utf-8')
+    except UnicodeDecodeError:
+        text = r.stdout.decode('gbk', 'replace')    # error text from a Chinese-locale console
+    for line in text.splitlines():
+        if line.startswith(('#< CLIXML', '<Objs ')):
+            continue                    # PowerShell progress records on stderr
+        if not re.search(r'key=|key:|[a-z0-9]{7,}\.[a-z0-9]{7,}\.', line, re.I):
+            print(line)
+    return r.returncode
+
+
+def put(argv):
+    dest = 'D:/winufs/remote/pe46/'
+    if '--to' in argv:
+        i = argv.index('--to')
+        dest = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
+    env = dict(os.environ, SSHPASS=password())
+    return subprocess.call(['sshpass', '-e', 'scp', '-r', *argv, f'{HOST}:{dest}'], env=env)
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in ('ps', 'run', 'put'):
+        sys.exit(__doc__)
+    mode, rest = sys.argv[1], sys.argv[2:]
+    if mode == 'ps':
+        sys.exit(run_ps(sys.stdin.read(), rest))
+    if mode == 'run':
+        sys.exit(run_ps(Path(rest[0]).read_text(), rest[1:]))
+    sys.exit(put(rest))
+
+
+if __name__ == '__main__':
+    main()

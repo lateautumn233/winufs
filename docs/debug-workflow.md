@@ -1,0 +1,60 @@
+# Warsaw 實機打包與調試命令
+
+[主計畫](plan.md) · [離線流程](offline.md) · [KDNET](kdnet.md) · [Warsaw 實機記錄](records/warsaw.md)
+
+一輪 Windows 驅動實機測試的固定步驟，腳本在 `scripts/warsaw/`。所有命令在 Linux 開發機的 `~/Project/winufs` 執行。
+
+## 環境
+
+| 角色 | 位置 |
+|---|---|
+| 手機 | ADB 序號 `PHONE-SERIAL`（`SERIAL` 可改） |
+| Windows 偵錯主機 | `user@debug-host`（`WINUFS_HOST` 可改），工作目錄 `D:\winufs\remote\pe46`，KD 在 `D:\winufs\kd`，映像在 `F:\Warsaw45` |
+| 偵錯主機密碼 | `WINUFS_HOST_PASS` 或 `~/.config/winufs/host.pass`（權限 600，不進倉庫） |
+| AuxiliaryOS 核心 | `out/warsaw-worktree/build-p0/test55.kern` 與同目錄 `initramfs.cpio` |
+| WinPE 基底 | 偵錯主機 `pe46\boot.wim`（停用 storufs、含 pe-sshd）、`D:\winufs\kd\kd34.img`（ESP 結構）、`pe46\bcd53`（KDNET + testsigning） |
+| 簽名證書 | 偵錯主機 CurrentUser\My 的 `Warsaw WinUFS RAM Test 53` |
+
+## 一輪測試
+
+```bash
+make test driver                                   # host 測試 + ARM64 winufs.sys（只匯入 storport.sys）
+mkdir -p /tmp/pkgN && cp out/arm64/winufs.sys /tmp/pkgN/
+sed 's/^DriverVer .*/DriverVer   = MM\/DD\/YYYY,1.0.0.X/' packaging/winufs.inf > /tmp/pkgN/winufs.inf
+#   測試專用登錄值直接加在這份 INF 的 Parameters\Device 段，例如 CryptoProbe，不改倉庫預設 INF
+
+scripts/warsaw/round.sh N pack /tmp/pkgN           # 上傳、簽名、DISM 注入、打包 F:\Warsaw45\ufsN.img
+scripts/warsaw/round.sh N kexec                    # Android -> AuxiliaryOS
+scripts/warsaw/round.sh N boot                     # 等 AuxiliaryOS、推映像、efi run、放行 KD 初始斷點
+scripts/warsaw/round.sh N ip                       # 等 WinPE 回報位址（UDP 50052），自動加 /32 路由
+scripts/warsaw/round.sh N pe IP "pnputil /enum-devices /instanceid ACPI\QCOM24A5\0 /services"
+scripts/warsaw/round.sh N back IP                  # wpeutil reboot 回 Android，抓 last_kmsg
+```
+
+每一步可單獨重跑。日誌在 `out/p0/`：`phone-loadN.log`、`stageN.log`、`bootN-kmsg.log`、`runN.id`。
+
+## 常用調試命令
+
+```bash
+# 偵錯主機上任意 PowerShell（stdin），或本地腳本帶參數
+scripts/warsaw/host.py ps <<< 'Get-ChildItem F:\Warsaw45 -Filter *.img'
+scripts/warsaw/host.py run scripts/warsaw/kd.ps1 status      # KD 監聽是否在跑、最後幾行
+scripts/warsaw/host.py run scripts/warsaw/kd.ps1 start       # 監聽沒跑時啟動
+scripts/warsaw/host.py run scripts/warsaw/kd.ps1 cmd "!process 0 0"
+scripts/warsaw/host.py run scripts/warsaw/kd.ps1 tail 40
+scripts/warsaw/host.py put /tmp/file --to D:/winufs/remote/pe46/
+
+# WinPE 內（SYSTEM 權限，cmd.exe 語法，單次非互動命令）
+scripts/warsaw/round.sh N pe IP "reg query HKLM\SYSTEM\CurrentControlSet\Services\winufs\Parameters\Device"
+scripts/warsaw/round.sh N pe IP "echo list disk | diskpart"
+```
+
+winufs 遙測：`Parameters\Device` 下的 `UkeUfsTelemetry`（32 個 ULONG，結構見 `src/uke_ufs.h`）與選用的 `UkeUfsCryptoProbe`（`src/uke_ufs_cryptoinit.c`）。
+
+## 注意
+
+- 全程 UFS 唯讀：AuxiliaryOS 命令列帶 `qcom_ufs.readonly=1`，RAM loop 與 ESP 唯讀，驅動 `ReadOnlyMode=1`。不得修改任何實體分割區或 GPT。
+- 不要在 KD 裡掃描 SMMU MMIO（第 42 輪曾觸發藍屏）。
+- 回 Android 優先用 `wpeutil reboot`（已驗證三次）；不行再長按電源鍵。
+- WinPE 每次 RAM 啟動都換主機金鑰，`pe.ps1` 以位址分開 known_hosts 檔。
+- `kd.ps1 go` 只在目標停在初始斷點（`DebugService2`）時送 `g`。

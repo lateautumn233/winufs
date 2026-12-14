@@ -1,0 +1,60 @@
+# Debug host: sign a winufs package, inject it into a copy of the WinPE boot.wim and pack a bootable RAM image.
+#   host.py run pack-pe.ps1 PKGDIR NAME      e.g. pkg56 ufs56  ->  F:\Warsaw45\ufs56.img
+# PKGDIR (under D:\winufs\remote\pe46) holds winufs.inf + winufs.sys; the .cat is regenerated.
+# Base: pe46\boot.wim (storufs disabled, SSH tools), D:\winufs\kd\kd34.img (ESP layout), pe46\bcd53 (KDNET+testsigning).
+param(
+    [Parameter(Mandatory)][string]$Pkg,
+    [Parameter(Mandatory)][string]$Name,
+    [string]$BaseWim = 'boot.wim',
+    [string]$Bcd = 'bcd53',
+    [string]$BaseImg = 'D:\winufs\kd\kd34.img',
+    [string]$Cert = 'Warsaw WinUFS RAM Test 53'
+)
+$ErrorActionPreference = 'Stop'
+$tool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe'
+$pkgDir = Join-Path $pwd $Pkg
+& $tool sign /fd certHash /s My /n $Cert "$pkgDir\winufs.sys" | Select-Object -Last 1
+if ($LASTEXITCODE) { throw 'sign sys' }
+Remove-Item "$pkgDir\winufs.cat" -ErrorAction SilentlyContinue
+.\p1\tools\Inf2Cat.exe "/driver:$pkgDir" /os:10_VB_ARM64 | Select-Object -Last 1
+if ($LASTEXITCODE) { throw 'inf2cat' }
+& $tool sign /fd certHash /s My /n $Cert "$pkgDir\winufs.cat" | Select-Object -Last 1
+if ($LASTEXITCODE) { throw 'sign cat' }
+
+$wim = "F:\Warsaw45\$Name.wim"
+$img = "F:\Warsaw45\$Name.img"
+$m = 'F:\Warsaw45\mount53'
+if (Test-Path "$m\Windows") { dism /English /Unmount-Image "/MountDir:$m" /Discard | Select-Object -Last 1 }
+Copy-Item $BaseWim $wim -Force
+dism /English /Mount-Image "/ImageFile:$wim" /index:1 "/MountDir:$m" | Select-Object -Last 1
+if ($LASTEXITCODE) { throw 'mount' }
+try {
+    dism /English "/Image:$m" /Add-Driver "/Driver:$pkgDir\winufs.inf" | Select-Object -Last 1
+    if ($LASTEXITCODE) { throw 'add-driver' }
+} catch {
+    dism /English /Unmount-Image "/MountDir:$m" /Discard | Select-Object -Last 1
+    throw
+}
+dism /English /Unmount-Image "/MountDir:$m" /Commit | Select-Object -Last 1
+if ($LASTEXITCODE) { throw 'commit' }
+
+$py = @"
+from pyfatfs.PyFatFS import PyFatFS
+import shutil, os, sys
+base, wim, bcd, img = sys.argv[1:5]
+shutil.copyfile(base, img)
+f = PyFatFS(img, offset=1048576)
+with open(wim, 'rb') as s, f.openbin('/SOURCES/BOOT.WIM', 'r+') as d:
+    shutil.copyfileobj(s, d, 2**20)
+with open(bcd, 'rb') as s, f.openbin('/EFI/microsoft/BOOT/BCD', 'r+') as d:
+    d.write(s.read())
+f.close()
+f = PyFatFS(img, offset=1048576, read_only=True)
+print('boot.wim', f.getsize('/SOURCES/BOOT.WIM'), os.stat(wim).st_size)
+f.close()
+"@
+$pyFile = Join-Path $env:TEMP 'winufs-pack.py'
+Set-Content $pyFile $py -Encoding ASCII
+python $pyFile $BaseImg $wim (Join-Path $pwd $Bcd) $img
+if ($LASTEXITCODE) { throw 'pack' }
+Get-Item $img | Select-Object FullName, Length | Format-List | Out-String
