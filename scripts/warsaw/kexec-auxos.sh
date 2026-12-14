@@ -1,15 +1,21 @@
 #!/bin/bash
 # Android -> AuxiliaryOS on the Warsaw phone through kexec-lkm (Android must be booted, rooted, no crosvm running).
 #   scripts/warsaw/kexec-auxos.sh N [KERNEL]     N = round number (logs under out/p0/), KERNEL default
-#                                                 out/warsaw-worktree/build-p0/test55.kern
+#                                                 out/warsaw-worktree/build-p0/test58.kern (KEYS=1: key handoff)
 # Read-only UFS, physical-DMA UFS handoff and KDNET USB are on the command line. The phone reboots into
 # AuxiliaryOS a few seconds after this returns; wait for `adb shell uname -s` = AuxiliaryOS.
 set -eo pipefail
 cd "$(dirname "$0")/../.."
 n=${1:?round number}
-kern=${2:-out/warsaw-worktree/build-p0/test55.kern}
+kern=${2:-out/warsaw-worktree/build-p0/test58.kern}
 serial=${SERIAL:-PHONE-SERIAL}
 append="panic=10 qcom_scm.download_mode=mini bootserial=ramoops display_no_firmware_fb qcom_ufs.readonly=1 arm_smmu.handoff=1 warsaw_kdnet=1 ${EXTRA_APPEND:-}"
+# KEYS=1: AuxOS converts the userdata metadata + DE keys through KeyMint (3 conversions, read-only) and hands the
+# wrapped keys to Windows in the reserved page of the UFS _CRS (qcom_ufs.key_handoff). GPT unique GUIDs of this
+# phone's userdata (sda34) and metadata (sda17).
+if [ "${KEYS:-0}" = 1 ]; then
+    append="$append qcom_ufs.key_handoff=1 qcom_qtee.query=keymint-ro-fbe qcom_qtee.volatile_keymint=1 qcom_qtee.binding=none qcom_qtee.fbe_conversions=3 qcom_ice.use_wrapped_keys=1 qcom_ufs.userdata_partuuid=${USERDATA_PARTUUID:-cec23c3c-1f38-6a23-25f8-449c5cded904} qcom_ufs.metadata_partuuid=${METADATA_PARTUUID:-088bb81d-1a80-0cb2-d806-c276c543b0ea}"
+fi
 mkdir -p out/p0
 date +%s >out/p0/run$n.id
 adb -s $serial push "$kern" /data/local/tmp/kexec/test$n.kern

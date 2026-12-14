@@ -18,4 +18,12 @@ if (!(Get-NetRoute -DestinationPrefix "$Target/32" -InterfaceIndex $nic.Interfac
     New-NetRoute -DestinationPrefix "$Target/32" -InterfaceIndex $nic.InterfaceIndex -NextHop 0.0.0.0 -PolicyStore ActiveStore | Out-Null
 }
 $hosts = "pe-$($Target.Replace('.', '-'))_hosts"
-ssh -n -b 169.254.3.4 -o ConnectTimeout=6 -o BatchMode=yes -o "UserKnownHostsFile=$hosts" -o StrictHostKeyChecking=accept-new "LocalUser@$Target" $Command
+# WinPE makes a new host key on every RAM boot and the address is now fixed: a changed key means a new boot,
+# so forget the old one and retry once (still pinned within one boot).
+function Pe { ssh -n -b 169.254.3.4 -o ConnectTimeout=6 -o BatchMode=yes -o "UserKnownHostsFile=$hosts" -o StrictHostKeyChecking=accept-new "LocalUser@$Target" $Command }
+# (capturing ssh output with 2>&1 hangs under host.py's stdin bootstrap: let it print directly)
+Pe
+if ($LASTEXITCODE -eq 255 -and (Test-Path $hosts)) {
+    Remove-Item $hosts
+    Pe
+}

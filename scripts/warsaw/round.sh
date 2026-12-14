@@ -8,6 +8,7 @@
 #   scripts/warsaw/round.sh N pe IP "cmd"   run a command in WinPE (IP 169.254.3.5 from round 57 on)
 #   scripts/warsaw/round.sh N back IP       wpeutil reboot to Android, then last_kmsg
 set -eo pipefail
+USBIP_BUSID=${USBIP_BUSID:-3-4}   # the phone on the debug host, shared with the dev box over usbip
 here="$(cd "$(dirname "$0")" && pwd)"
 n=${1:?round number}
 step=${2:?step}
@@ -35,6 +36,8 @@ kexec)
 boot)
     # one adb server at a time: the debug host drives the phone from here until it is back in Android
     adb kill-server 2>/dev/null || true
+    # take the phone back from the Linux usbip client (KDNET also needs it on the host)
+    python3 "$here/host.py" ps <<< "usbipd unbind --busid $USBIP_BUSID 2>&1" || true
     host stage-pe.ps1 "F:\\Warsaw45\\ufs$n.img" | tee "$here/../../out/p0/stage$n.log"
     host efi-run.ps1
     for i in {1..20}; do sleep 5; host kd.ps1 go | grep -q GO && break || true; done
@@ -49,6 +52,9 @@ pe)
 back)
     host pe.ps1 "${3:?ip}" reboot || true
     python3 "$here/host.py" ps <<< 'adb kill-server' || true
+    # share the phone with the Linux dev box again; its usbip-autoattach service picks it up within seconds
+    python3 "$here/host.py" ps <<< "usbipd bind --busid $USBIP_BUSID --force 2>&1" || true
+    for i in {1..24}; do timeout 5 adb -s "${SERIAL:-PHONE-SERIAL}" get-state >/dev/null 2>&1 && break; sleep 5; done
     "$here/last-kmsg.sh" "$n"
     ;;
 *)
