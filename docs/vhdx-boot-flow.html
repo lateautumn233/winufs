@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warsaw：Android → kexec → AuxiliaryOS → 从 /data 上的 VHDX 平铺启动 WinPE</title>
+<style>
+:root{
+  --bg:#f7f8fa; --fg:#1d2430; --muted:#5d6878; --line:#c9d0da; --card:#fff;
+  --host:#5b6bd6; --android:#2f9e5b; --aux:#c7771f; --uefi:#8a55c9; --kern:#1f7fc7; --pe:#c0457a;
+  --l1:#c7771f; --l2:#1f7fc7; --l3:#2f9e5b; --ctl:#7a8494;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 "Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+header{padding:28px 36px 12px}
+h1{font-size:24px;margin:0 0 6px}
+h2{font-size:19px;margin:36px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+h3{font-size:15px;margin:16px 0 6px}
+main{padding:0 36px 60px;max-width:1700px}
+p.lead{color:var(--muted);margin:4px 0}
+code{font-family:"JetBrains Mono","Cascadia Mono",Consolas,monospace;font-size:12px;background:#eef1f5;border-radius:3px;padding:0 3px}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+nav a{color:var(--fg);text-decoration:none;border:1px solid var(--line);background:#fff;border-radius:14px;padding:2px 12px;font-size:13px}
+nav a:hover{border-color:var(--kern)}
+.note{color:var(--muted);font-size:12.5px}
+.unv{display:inline-block;font-size:11px;color:#9a3b00;background:#fff1e0;border:1px dashed #e3a25a;border-radius:3px;padding:0 4px;margin-left:3px}
+.hint{display:inline-block;font-size:11.5px;color:#1f5f99;background:#eaf3fb;border:1px solid #b9d5ee;border-radius:10px;padding:0 8px}
+
+/* ---------- swimlane ---------- */
+.scroll{overflow-x:auto;padding-bottom:8px}
+.swim{position:relative;display:grid;grid-template-columns:repeat(6,minmax(205px,1fr));min-width:1290px;
+  background:linear-gradient(90deg,#eef0fb 0 16.666%,#ecf7f0 16.666% 33.333%,#fbf3e9 33.333% 50%,#f4eefb 50% 66.666%,#eaf3fb 66.666% 83.333%,#fbedf3 83.333% 100%);
+  border:1px solid var(--line);border-radius:8px}
+.lane-h{position:sticky;top:0;z-index:3;padding:8px 10px;font-weight:700;text-align:center;color:#fff;font-size:13.5px}
+.lane-h small{display:block;font-weight:400;opacity:.9;font-size:11.5px}
+.lh-host{background:var(--host);border-top-left-radius:7px}.lh-android{background:var(--android)}.lh-aux{background:var(--aux)}
+.lh-uefi{background:var(--uefi)}.lh-kern{background:var(--kern)}.lh-pe{background:var(--pe);border-top-right-radius:7px}
+.phase{grid-column:1/-1;z-index:2;margin:14px 0 4px;padding:3px 12px;font-weight:700;font-size:13px;color:var(--fg);
+  background:rgba(255,255,255,.75);border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.card{position:relative;z-index:2;margin:9px 10px;background:var(--card);border:1px solid var(--line);border-left:5px solid var(--c);
+  border-radius:6px;padding:7px 9px 8px;font-size:12.3px;line-height:1.45;box-shadow:0 1px 2px rgba(0,0,0,.05);cursor:default;outline:none}
+.card b.t{display:block;font-size:13px;margin-bottom:2px}
+.card .n{display:inline-block;min-width:20px;height:20px;line-height:20px;text-align:center;border-radius:10px;background:var(--c);color:#fff;font-size:11.5px;margin-right:5px;font-weight:700}
+.card .sum{color:var(--muted)}
+.card .sum::after{content:" ⋯";color:var(--c);font-weight:700}
+/* details: hidden; on hover/focus shown as a floating panel so the lane layout (and the arrows) never move */
+.card .more{display:none;position:absolute;left:-1px;top:calc(100% - 2px);width:max(100%,380px);z-index:40;
+  background:#fff;border:1px solid var(--line);border-left:5px solid var(--c);border-radius:0 0 6px 6px;
+  padding:6px 10px 8px;box-shadow:0 8px 22px rgba(20,30,50,.18)}
+.card.edge .more{left:auto;right:-1px}
+.card:hover,.card:focus-within,.card:focus{z-index:30;box-shadow:0 2px 8px rgba(20,30,50,.15)}
+.card:hover .more,.card:focus .more,.card:focus-within .more{display:block}
+.card ul{margin:0;padding-left:16px}
+.card li{margin:1px 0}
+.c-host{--c:var(--host)}.c-android{--c:var(--android)}.c-aux{--c:var(--aux)}.c-uefi{--c:var(--uefi)}.c-kern{--c:var(--kern)}.c-pe{--c:var(--pe)}
+.badge{display:inline-block;font-size:11px;font-weight:700;color:#fff;border-radius:3px;padding:0 5px;margin-left:4px;vertical-align:1px}
+.b1{background:var(--l1)}.b2{background:var(--l2)}.b3{background:var(--l3)}
+.ro{display:inline-block;font-size:11px;border:1px solid #888;border-radius:3px;padding:0 4px;color:#444;margin-left:3px;background:#f3f3f3}
+svg.wires{position:absolute;left:0;top:0;pointer-events:none;z-index:1;overflow:visible}
+
+/* ---------- stacks ---------- */
+.two{display:grid;grid-template-columns:minmax(560px,1.5fr) minmax(360px,1fr);gap:28px;align-items:start}
+@media (max-width:1100px){.two{grid-template-columns:1fr}}
+.stack{display:flex;flex-direction:column;gap:0}
+.layer{position:relative;border:1px solid var(--line);background:#fff;padding:9px 12px;margin:0 150px 0 0;font-size:12.8px;outline:none}
+.layer + .layer{border-top:none}
+.layer b{font-size:13.5px}
+.layer .sub{color:var(--muted);font-size:12px}
+.layer .detail{display:none;color:var(--muted);font-size:12px;margin-top:3px}
+.layer.fold .brief::after{content:" ⋯";color:var(--kern);font-weight:700}
+.layer.fold:hover .detail,.layer.fold:focus .detail{display:block}
+.layer.fold:hover,.layer.fold:focus{box-shadow:inset 0 0 0 2px #b9d5ee}
+.layer.app{background:#fafafa}
+.layer.ntfs{background:#f3f6ff}
+.layer.cls{background:#f5f5f5}
+.layer.vd{background:#ecf7f0;border-left:6px solid var(--l3)}
+.layer.ufs{background:#eaf3fb;border-left:6px solid var(--l2)}
+.layer.hc{background:#eef1f5}
+.layer.dev{background:#fbf3e9}
+.layer .side{position:absolute;right:-150px;top:9px;width:138px;font-size:11.5px;line-height:1.35;color:var(--muted)}
+.layer .side .badge{margin:0 0 2px}
+.arrowdown{height:16px;margin:0 150px 0 0;display:flex;justify-content:center}
+.arrowdown svg{display:block}
+.box{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px;outline:none}
+.box h3{margin-top:0}
+.l1box{border-left:6px solid var(--l1)}.l2box{border-left:6px solid var(--l2)}.l3box{border-left:6px solid var(--l3)}
+.safety{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:30px;align-items:start}
+@media (max-width:1100px){.safety{grid-template-columns:1fr}}
+.safety .box ul{margin:4px 0;padding-left:18px;font-size:12.8px}
+.box.fold .detail{display:none}
+.box.fold .brief{margin:0;font-size:12.8px;color:var(--muted)}
+.box.fold .brief::after{content:" ⋯";font-weight:700;color:var(--kern)}
+.box.fold:hover .detail,.box.fold:focus .detail{display:block}
+.box.fold:hover,.box.fold:focus{box-shadow:0 4px 14px rgba(20,30,50,.12)}
+
+/* ---------- handoff region ---------- */
+.region{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;font-size:12px;background:#fff}
+.region > div{padding:8px 10px;border-right:1px solid var(--line)}
+.region > div:last-child{border-right:none}
+.region .hdr{flex:1 1 30%;background:#fbf3e9}
+.region .rng{flex:1 1 70%;background:#fffaf2;background-image:repeating-linear-gradient(90deg,transparent 0 22px,rgba(199,119,31,.12) 22px 23px)}
+.ruler{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-family:monospace;margin-top:2px}
+
+table{border-collapse:collapse;font-size:12.6px;background:#fff}
+th,td{border:1px solid var(--line);padding:4px 8px;text-align:left}
+th{background:#eef1f5}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+td.gap{font-weight:700;color:#a3361a}
+.legend{display:flex;flex-wrap:wrap;gap:14px 26px;font-size:12.8px;align-items:center}
+.legend .sw{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+@media (max-width:1100px){.grid2{grid-template-columns:1fr}}
+ol.src{font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Warsaw：从 Android 经 kexec 进入 AuxiliaryOS，再从 /data 上的 VHDX 平铺启动 WinPE</h1>
+  <p class="lead">Redmi K90 Ultra（Snapdragon 8 Elite / SM8750，代号 warsaw）。系统卷就是 Android f2fs 上的 <code>/data/vhdx/pe.vhdx</code>，不用 RAM 盘；Windows 只在白名单范围内原地读写。</p>
+  <p class="lead">已上机验证（2026-12-15）：scratch.vhdx 写入（第 82–84 轮）；pe.vhdx 平铺启动、SSH、跨重启持久化（第 87–95 轮）。</p>
+  <p><span class="hint">各项默认只显示摘要（⋯），鼠标停留或点按该项即显示全部内容</span></p>
+  <nav>
+    <a href="#flow">1. 泳道流程</a><a href="#stack">2. I/O 分层与三层把关</a><a href="#handoff">3. 交接区 v2</a>
+    <a href="#ctl">4. 控制与调试平面</a><a href="#perf">5. 实测性能</a><a href="#legend">6. 图例</a><a href="#src">7. 依据与未核实项</a>
+  </nav>
+</header>
+<main>
+
+<!-- ======================================================= 1 -->
+<h2 id="flow">1. 端到端流程（泳道）</h2>
+<p class="note">实线箭头＝启动/数据流程；虚线箭头＝控制/调试平面（主机经 USB 或无线 adb 操作手机）。<span class="badge b1">L1</span><span class="badge b2">L2</span><span class="badge b3">L3</span> 标出三层写入把关所在的步骤。整轮由 <code>scripts/warsaw/round.sh N kexec → vboot → pe → back</code> 驱动，每步可单独重跑。</p>
+<div class="scroll">
+<div class="swim" id="swim">
+  <svg class="wires" id="wires"></svg>
+  <div class="lane-h lh-host" style="grid-row:1;grid-column:1">开发机 / Windows 调试主机<small>round.sh · host.py · adb · kd.exe · ssh</small></div>
+  <div class="lane-h lh-android" style="grid-row:1;grid-column:2">Android<small>f2fs /data · root · kexec_lkm</small></div>
+  <div class="lane-h lh-aux" style="grid-row:1;grid-column:3">AuxiliaryOS<small>内核 + 用户态（vhdmap、efi）</small></div>
+  <div class="lane-h lh-uefi" style="grid-row:1;grid-column:4">UEFI 阶段<small>AuxOS EFI Runtime · bootmgr · winload</small></div>
+  <div class="lane-h lh-kern" style="grid-row:1;grid-column:5">Windows 内核<small>ntoskrnl · winufs · f2fsvd · NTFS</small></div>
+  <div class="lane-h lh-pe" style="grid-row:1;grid-column:6">WinPE 用户态<small>BYDJ WinPE 10.0.28000</small></div>
+
+  <!-- phase 1 -->
+  <div class="phase" style="grid-row:2">① 调试主机制作镜像并放到手机上</div>
+  <div class="card c-host" id="s1" tabindex="0" style="grid-row:3;grid-column:1">
+    <b class="t"><span class="n">1</span>make-vhdx.ps1 生成 pe.vhdx</b>
+    <div class="sum">8 GiB 固定 VHDX：ESP + NTFS「PE」，装好驱动和 overlay</div>
+    <div class="more"><ul>
+      <li>8 GiB 固定 VHDX，4 KiB 逻辑/物理扇区（与 UFS、userdata-view 一样是 4Kn）</li>
+      <li>GPT：ESP 260 MB FAT32 ＋ NTFS「PE」</li>
+      <li>DISM 应用 BYDJ boot.wim，加 <code>winufs.inf</code>；叠加 overlay（pe-sshd、authorized_keys、announce、netup、boot57.cmd、startnet）</li>
+      <li><code>f2fs.sys</code> 服务（Start=1，File System）；<code>f2fsvd.sys</code> 启动服务（Start=0，SCSI Class，<code>VhdxPath=/vhdx/pe.vhdx</code>，<code>WinufsOnly=1</code>）</li>
+      <li>MountedDevices 预先把系统卷指定为 <code>X:</code>；Startup 文件夹放入 <code>winufs.cmd</code></li>
+      <li>kdnet.dll 换成 10.0.28000.1（必须与 28000 内核同版本，26100 版会让 winload 重置）</li>
+      <li><code>bcdboot /offline</code>；BCD：testsigning、debug、ems、detecthal；dbgsettings 为 NET、hostip 169.254.3.4、port 50000、busparams 1、loadoptions EEM、dhcp；<code>{default}</code> 设 loadoptions EEM、dbgtransport kdnet.dll</li>
+      <li>驱动用测试证书签名（winufs 由 pack-pe.ps1 签，f2fsvd 在这里签）</li>
+    </ul></div>
+  </div>
+  <div class="card c-host" id="s2" tabindex="0" style="grid-row:4;grid-column:1">
+    <b class="t"><span class="n">2</span>put-vhdx.ps1 推送到手机</b>
+    <div class="sum">调试主机直接持有 USB，adb 推送</div>
+    <div class="more"><ul>
+      <li><code>usbipd unbind</code>，让调试主机自己持有 USB，adb root</li>
+      <li>把 <code>vhdxput</code> 和镜像推到 <code>/data/local/tmp</code></li>
+    </ul></div>
+  </div>
+  <div class="card c-android" id="s2b" tabindex="0" style="grid-row:4;grid-column:2">
+    <b class="t"><span class="n">3</span>vhdxput 写成 /data/vhdx/pe.vhdx</b>
+    <div class="sum">pinned、预分配，之后只做原地覆写</div>
+    <div class="more"><ul>
+      <li>pinned ＋ fallocate，8 GiB 每块都写过、都有真实地址（不是 NEW_ADDR）</li>
+      <li>之后 Windows 只覆写已有的块：不改大小、不分配新块，f2fs 的 node/NAT/SIT/checkpoint 都不动</li>
+      <li>/data/vhdx 是未加密目录：文件内容没有 FBE，只有 metadata 加密</li>
+    </ul></div>
+  </div>
+
+  <!-- phase 2 -->
+  <div class="phase" style="grid-row:5">② Android → kexec → AuxiliaryOS</div>
+  <div class="card c-host" id="s4h" tabindex="0" style="grid-row:6;grid-column:1">
+    <b class="t"><span class="n">4</span>round.sh N kexec testN.kern</b>
+    <div class="sum">经无线 adb 调用 kexec-auxos.sh</div>
+    <div class="more"><ul>
+      <li>调用 kexec-auxos.sh；<b>必须显式传入含 vhdmap 的内核</b>（如 <code>out/warsaw-worktree/build-p0/test91.kern</code>），默认的 test58.kern 没有 vhdmap（第 92 轮教训）</li>
+      <li>手机 USB 由调试主机持有时，开发机用无线 adb（<code>adb tcpip</code> 后 <code>adb connect</code>）</li>
+      <li>前提：Android 已开机、已 root、没有 crosvm 在跑；刚推完 8 GiB 内存碎片多时先重启 Android</li>
+    </ul></div>
+  </div>
+  <div class="card c-android" id="s4" tabindex="0" style="grid-row:6;grid-column:2">
+    <b class="t"><span class="n">5</span>kexec-auxos.sh / kexec_lkm</b>
+    <div class="sum">载入 AuxOS 内核 + initramfs，跳转</div>
+    <div class="more"><ul>
+      <li>推送 <code>testN.kern</code>（AuxOS 内核）＋ <code>initramfs.cpio</code></li>
+      <li><code>insmod kexec_lkm.ko</code>（wdt_bite_ms=40000、full_mem_min_pages、keep_drivers=msm_drm）</li>
+      <li><code>kexec-lkm free → load --max-chunk 64</code>；核对 kernel/initrd/dtb 都落在足够大的安全区块，否则重新加载</li>
+      <li>卸载 mtdoops、sync，<code>kexec-lkm exec</code></li>
+      <li>命令行：<code>qcom_ufs.readonly=1</code>、<code>arm_smmu.handoff=1</code>、<code>warsaw_kdnet=1</code>、<code>qcom_ufs.key_handoff=1</code>、<code>qcom_qtee.query=keymint-ro-fbe</code>、<code>fbe_conversions=3</code>、<code>qcom_ice.use_wrapped_keys=1</code>、userdata/metadata 分区 GUID</li>
+    </ul></div>
+  </div>
+
+  <!-- phase 3 -->
+  <div class="phase" style="grid-row:7">③ AuxiliaryOS：解锁、映射 VHDX、生成白名单、交接</div>
+  <div class="card c-aux" id="s5" tabindex="0" style="grid-row:8;grid-column:3">
+    <b class="t"><span class="n">6</span>内核启动 <span class="ro">UFS 只读</span></b>
+    <div class="sum">UFS 防火墙全程只读</div>
+    <div class="more"><ul>
+      <li><code>qcom_ufs.readonly=1</code>：UFS 防火墙全程只读，AuxOS 自己不写任何分区</li>
+      <li>UFS 的 SMMU SID 0x60 在交接时切为物理 DMA（<code>arm_smmu.handoff=1</code>）</li>
+    </ul></div>
+  </div>
+  <div class="card c-aux" id="s6" tabindex="0" style="grid-row:9;grid-column:3">
+    <b class="t"><span class="n">7</span>FBE / metadata 解锁（qcom-qtee）</b>
+    <div class="sum">得到 metadata/DE 密钥，发布 userdata-view</div>
+    <div class="more"><ul>
+      <li>KeyMint 只读探针转换 3 把密钥：userdata metadata 密钥 ＋ DE 密钥（HWKM 临时包装密钥，只在本次开机有效）</li>
+      <li>解密后的 userdata 只读挂到 <code>/data</code>，「DE ready」；CE 保持锁定，不需要 PIN</li>
+      <li>同一视图发布成块设备 <code>userdata-view</code> 给 EFI 域</li>
+      <li>交接页（&lt;4 GiB、EfiReservedMemoryType、UFS <code>_CRS</code> 的第二个内存资源）记录包装密钥和 userdata 范围（LUN、起点、长度、GPT GUID）</li>
+    </ul></div>
+  </div>
+  <div class="card c-aux" id="s7" tabindex="0" style="grid-row:10;grid-column:3">
+    <b class="t"><span class="n">8</span>vhdmap 单元（在 bootmgrd 之前）</b>
+    <div class="sum">把 VHDX 映射成只读 dm 盘（2421 段）</div>
+    <div class="more"><ul>
+      <li><code>vhdmap --scan=/ --depth 1 --source /dev/userdata-view --wait 20</code></li>
+      <li>用 winf2fs 的 <code>bootdisk.c</code> 读 f2fs extent ＋ VHDX BAT → 生成 dm linear/zero 表</li>
+      <li>建只读 dm 盘并扫描分区；<code>/run/vhdmap/&lt;disk&gt;</code> 记录「源设备 文件」</li>
+      <li>pe.vhdx：2421 段 dm linear</li>
+    </ul></div>
+  </div>
+  <div class="card c-aux" id="s8" tabindex="0" style="grid-row:11;grid-column:3">
+    <b class="t"><span class="n">9</span>AUX_FBE_WRITABLE 发布白名单 <span class="badge b1">L1</span></b>
+    <div class="sum">内核独立核对后，把可写块范围写入交接区</div>
+    <div class="more"><ul>
+      <li>vhdmap 对 /data 根目录发 ioctl（disk=dm-N，path=/vhdx/pe.vhdx）</li>
+      <li>内核用自己的 f2fs 读取器核对：pinned、SIT 有效、没有空洞，逐段比对 dm linear 段确实属于该文件</li>
+      <li>通过 → 排序、不相交的 4K 块范围写入交接区 v2（第 4096 字节起）；不通过 → 该文件对 Windows 只读</li>
+      <li>dm 盘本身仍是只读</li>
+    </ul></div>
+  </div>
+  <div class="card c-host" id="s9h" tabindex="0" style="grid-row:12;grid-column:1">
+    <b class="t"><span class="n">10</span>round.sh N vboot → stage-vhdx.ps1</b>
+    <div class="sum">等 AuxOS USB 出现，确认状态</div>
+    <div class="more"><ul>
+      <li>等 AuxOS gadget <code>1d6b:1040</code> 出现，<code>usbipd unbind</code></li>
+      <li>确认 <code>uname -s</code>＝AuxiliaryOS，adb root，看 dmesg（userdata view / DE ready / firewall）</li>
+    </ul></div>
+  </div>
+  <div class="card c-aux" id="s9" tabindex="0" style="grid-row:12;grid-column:3">
+    <b class="t"><span class="n">11</span>挂载 ESP，创建 EFI Runtime</b>
+    <div class="sum">只读挂载 VHDX 内的 ESP</div>
+    <div class="more"><ul>
+      <li>从 <code>/run/vhdmap</code> 找到 pe.vhdx 的 dm 盘；没映射就执行 <code>vhdmap --scan=/vhdx … --verify 16</code></li>
+      <li>VHDX 内的 FAT 分区只读挂到 <code>/mnt/esp</code></li>
+      <li><code>efi create --pages 4096 --execution native --handoff kexec</code>（没有 boot disk；dm 盘只读、UFS 在防火墙后）</li>
+    </ul></div>
+  </div>
+  <div class="card c-host" id="s10h" tabindex="0" style="grid-row:13;grid-column:1">
+    <b class="t"><span class="n">12</span>efi-run.ps1；kd.ps1 start</b>
+    <div class="sum">启动 UEFI 引导，主机开 KD 监听</div>
+    <div class="more"><ul>
+      <li>调试主机 kd.exe 监听 <code>net:port=50000</code></li>
+      <li>监听器经 WMI 启动，不随 host.py 会话退出（第 93 轮教训：否则 kd.exe 收不到命令）</li>
+      <li>判断本轮状态前先看 kd37.log 的修改时间，别把上一轮的日志当成本轮结果</li>
+    </ul></div>
+  </div>
+  <div class="card c-aux" id="s10" tabindex="0" style="grid-row:13;grid-column:3">
+    <b class="t"><span class="n">13</span>efi run</b>
+    <div class="sum">运行 bootaa64.efi，交出 USB</div>
+    <div class="more"><ul>
+      <li>停止 desktop-session、结束 window-manager 等</li>
+      <li><code>efi run --runtime 2 --debug-yield /mnt/esp/EFI/Boot/bootaa64.efi</code></li>
+      <li>USB 控制器交出，adb 断开</li>
+    </ul></div>
+  </div>
+
+  <!-- phase 4 -->
+  <div class="phase" style="grid-row:14">④ UEFI：bootmgr → winload（来自 VHDX 的 ESP）</div>
+  <div class="card c-uefi" id="s11" tabindex="0" style="grid-row:15;grid-column:4">
+    <b class="t"><span class="n">14</span>bootmgr（bootaa64.efi）</b>
+    <div class="sum">读 VHDX ESP 里的 BCD</div>
+    <div class="more"><ul>
+      <li>通过 loaded image 的设备路径找到自己的盘（vhdmap dm 盘经 EFI 块提供者，只读）</li>
+      <li>读 ESP 上的 BCD（timeout 0）</li>
+    </ul></div>
+  </div>
+  <div class="card c-uefi" id="s12" tabindex="0" style="grid-row:16;grid-column:4">
+    <b class="t"><span class="n">15</span>winload</b>
+    <div class="sum">载入内核和启动驱动，KDNET 连主机</div>
+    <div class="more"><ul>
+      <li>从 VHDX 的 NTFS 读取内核和启动驱动（winufs、f2fsvd）</li>
+      <li>KDNET over USB EEM → 主机 169.254.3.4:50000</li>
+      <li>ExitBootServices；之后 EFI 虚拟盘消失，由 Windows 驱动重建同一块盘</li>
+    </ul></div>
+  </div>
+  <div class="card c-host" id="s12h" tabindex="0" style="grid-row:16;grid-column:1">
+    <b class="t"><span class="n">16</span>kd.exe 连上</b>
+    <div class="sum">过初始断点和 CI 断点</div>
+    <div class="more"><ul>
+      <li>停在初始断点 <code>DebugService2</code> → 发 <code>g</code></li>
+      <li>CI 会在 BYDJ 签名不对的 SysWOW64 DLL 上断下（<code>CipReportAndReprieveUMCIFailure</code>），发 <code>g</code> 继续；不继续就“卡一屏”</li>
+    </ul></div>
+  </div>
+
+  <!-- phase 5 -->
+  <div class="phase" style="grid-row:17">⑤ Windows 内核：winufs → f2fsvd → NTFS X:</div>
+  <div class="card c-kern" id="s13" tabindex="0" style="grid-row:18;grid-column:5">
+    <b class="t"><span class="n">17</span>ntoskrnl ＋ kdnet.dll</b>
+    <div class="sum">内核 KDNET 走 USB EEM</div>
+    <div class="more"><ul><li>EEM 接口（主机看到 <code>045E:064D</code>）；dbgtransport kdnet.dll、loadoptions EEM 缺一样内核 KDNET 都起不来</li></ul></div>
+  </div>
+  <div class="card c-kern" id="s14" tabindex="0" style="grid-row:19;grid-column:5">
+    <b class="t"><span class="n">18</span>winufs.sys（StorPort miniport）<span class="badge b2">L2</span></b>
+    <div class="sum">读交接区、初始化 UFS/ICE、虚拟 LUN 执行写白名单</div>
+    <div class="more"><ul>
+      <li><code>ACPI\QCOM24A5</code>；FindAdapter 复制并清除交接区（v1/v2），<code>UkeWriteListCheck</code>：magic、版本、GUID、范围在分区内、排序不重叠，任何一项不符整份作废</li>
+      <li>UFS 初始化：传统 UTRL 单门铃，31 个 SCSI 槽 + 1 个内部槽；单个中断；ICE 先于 HCE、设 CGE</li>
+      <li>metadata 密钥绑 ICE slot 0，DUN＝分区内的 4K 单位</li>
+      <li>虚拟 LUN（默认 6）「<code>WINUFS  Android userdata</code>」：虚拟 GPT＋Basic Data，userdata 从块 256 起 1:1</li>
+      <li>写：只收整段落在某个范围内的 WRITE(10/16) → 真实 LUN WRITE(16)，保留 FUA；加密层再核一次；SYNC CACHE 转发；VPD <code>0xC2</code></li>
+    </ul></div>
+  </div>
+  <div class="card c-kern" id="s15" tabindex="0" style="grid-row:20;grid-column:5">
+    <b class="t"><span class="n">19</span>f2fsvd.sys（启动虚拟盘）<span class="badge b3">L3</span></b>
+    <div class="sum">在 userdata 上找到 pe.vhdx，核对后呈现为磁盘</div>
+    <div class="more"><ul>
+      <li>系统线程每 100 ms 轮询磁盘接口</li>
+      <li><code>WinufsOnly=1</code>：只接受 INQUIRY 为 WINUFS userdata 的盘（真实 LUN 0 也能看到同一份 userdata，但写不进去）</li>
+      <li>读 GPT 找到 f2fs 分区，打开 <code>/vhdx/pe.vhdx</code>（core/ ＋ bootdisk.c）</li>
+      <li>读 VPD 0xC2：每个已分配的 VHDX 块都必须落在某个范围内才可写，否则报 WP</li>
+      <li>报告子 PDO（GenDisk）→ disk.sys 接上</li>
+    </ul></div>
+  </div>
+  <div class="card c-kern" id="s16" tabindex="0" style="grid-row:21;grid-column:5">
+    <b class="t"><span class="n">20</span>disk / partmgr / volmgr → NTFS</b>
+    <div class="sum">NTFS「PE」读写挂载为 X:</div>
+    <div class="more"><ul>
+      <li>按 GPT 磁盘 GUID 认出启动盘；NTFS「PE」读写挂载为 <code>X:</code></li>
+      <li>启动过程约 220 MB 写入、0 错误（第 87–95 轮）</li>
+    </ul></div>
+  </div>
+
+  <!-- phase 6 -->
+  <div class="phase" style="grid-row:22">⑥ WinPE 用户态：BYDJ 启动链 → 网络 → SSH</div>
+  <div class="card c-pe edge" id="s17" tabindex="0" style="grid-row:23;grid-column:6">
+    <b class="t"><span class="n">21</span>winpeshl.ini（BYDJ 自己的链）</b>
+    <div class="sum">wpeinit → 初始化脚本 → Startup 文件夹</div>
+    <div class="more"><ul>
+      <li><code>[LaunchApp]</code> username.bat；<code>[LaunchApps]</code> wpeinit → <code>WinPE initialization.ps1</code> → Startup 文件夹</li>
+      <li>Startup：BYDJ 的 <code>StartUp.cmd</code> ＋ 我们的 <code>winufs.cmd</code></li>
+      <li>不会执行 startnet.cmd（第 91 轮没网络的原因）</li>
+    </ul></div>
+  </div>
+  <div class="card c-pe edge" id="s18" tabindex="0" style="grid-row:24;grid-column:6">
+    <b class="t"><span class="n">22</span>winufs.cmd → startnet</b>
+    <div class="sum">记启动、开防火墙、调用 startnet</div>
+    <div class="more"><ul>
+      <li>追加一行到 <code>X:\boots.txt</code>（每次开机一行，用于持久化检查）</li>
+      <li>防火墙规则 Warsaw-SSH：只允许 169.254.3.4 → TCP 22</li>
+      <li>call overlay 的 <code>startnet.cmd</code>：<code>wpeinit -unattend:X:\ssh\unattend.xml</code> → <code>wpeutil InitializeNetwork /NoWait</code> → <code>X:\ssh\boot57.cmd</code></li>
+    </ul></div>
+  </div>
+  <div class="card c-pe edge" id="s19" tabindex="0" style="grid-row:25;grid-column:6">
+    <b class="t"><span class="n">23</span>netup → pe-sshd</b>
+    <div class="sum">固定 169.254.3.5，启动 SSH</div>
+    <div class="more"><ul>
+      <li><code>netup.exe</code>：KDNET 网卡固定 169.254.3.5/16、关 DAD，等到能绑定 TCP 22，写 <code>X:\pe-ip.txt</code>（失败退回 APIPA）</li>
+      <li><code>pe-sshd.exe -addr 169.254.3.5:22</code>（只认密钥、SYSTEM shell、不能传文件）</li>
+      <li><code>announce.exe</code> 向 UDP 50052 回报地址（备用）</li>
+    </ul></div>
+  </div>
+  <div class="card c-host" id="s19h" tabindex="0" style="grid-row:25;grid-column:1">
+    <b class="t"><span class="n">24</span>pe.ps1 / round.sh N pe</b>
+    <div class="sum">经 KDNET 网卡 SSH 进 WinPE</div>
+    <div class="more"><ul>
+      <li>经 KDNET 网卡加 <code>169.254.3.5/32</code> 路由</li>
+      <li><code>ssh -n -b 169.254.3.4 … LocalUser@169.254.3.5</code>（BatchMode；主机密钥变了就删 known_hosts 重试一次）</li>
+      <li>传工具：base64 分段 echo 写入后 <code>certutil -decode</code>（DiskSpd 就是这样传进去的）</li>
+    </ul></div>
+  </div>
+
+  <!-- phase 7 -->
+  <div class="phase" style="grid-row:26">⑦ 返回 Android</div>
+  <div class="card c-host" id="s20h" tabindex="0" style="grid-row:27;grid-column:1">
+    <b class="t"><span class="n">25</span>round.sh N back</b>
+    <div class="sum">让 WinPE 重启，回到 Android</div>
+    <div class="more"><ul>
+      <li><code>pe.ps1 IP reboot</code></li>
+      <li>原脚本之后用 <code>usbipd bind --force</code> 把 USB 还给开发机；实际上开发机的 usbip 自动挂载不可靠，现在改为调试主机 adb 加无线 adb 操作手机</li>
+    </ul></div>
+  </div>
+  <div class="card c-pe edge" id="s20" tabindex="0" style="grid-row:27;grid-column:6">
+    <b class="t"><span class="n">26</span>wpeutil reboot</b>
+    <div class="sum">X: 上的改动已在 pe.vhdx 里</div>
+    <div class="more"><ul><li>手机重启回 Android；X: 上的改动已经写进 pe.vhdx</li></ul></div>
+  </div>
+  <div class="card c-android" id="s21" tabindex="0" style="grid-row:28;grid-column:2">
+    <b class="t"><span class="n">27</span>Android 重新启动</b>
+    <div class="sum">持久化已验证</div>
+    <div class="more"><ul>
+      <li>第 83 轮：fsck.f2fs 无错；按 BAT 抽出内容与图样 <code>cmp</code> 逐字节相同</li>
+      <li>第 94→95 轮：随机标记 <code>X:\persist.txt</code> 跨重启一致，boots.txt 两行</li>
+    </ul></div>
+  </div>
+</div>
+</div>
+
+<!-- ======================================================= 2 -->
+<h2 id="stack">2. I/O 分层与三层写入把关</h2>
+<div class="two">
+  <div>
+    <h3>Windows 内（交接后）：X: 上一次写入的路径</h3>
+    <div class="stack">
+      <div class="layer app"><b>应用程序</b> <span class="sub">如 DiskSpd、写文件 <code>X:\…</code></span></div>
+      <div class="arrowdown"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer ntfs"><b>NTFS</b> <span class="sub">系统卷「PE」＝<code>X:</code>（MountedDevices 预先指定）</span></div>
+      <div class="arrowdown"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer cls"><b>volmgr / partmgr / disk.sys ＋ classpnp</b> <span class="sub">GenDisk 子 PDO；SRB READ/WRITE/SYNC CACHE</span></div>
+      <div class="arrowdown"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer vd fold" tabindex="0"><b>f2fsvd.sys</b> <span class="sub brief">虚拟盘偏移 → userdata LBA</span>
+        <div class="detail">winf2fs <code>boot/vd</code>，启动时加载的总线驱动。虚拟盘偏移 →（VHDX BAT）→ 文件偏移 →（f2fs extent）→ userdata 盘 LBA；请求切成连续段，用部分 MDL 下发；空洞读补零、写拒绝；FUA → <code>SL_WRITE_THROUGH</code>。不缓存数据。</div>
+        <div class="side"><span class="badge b3">L3 交叉核对</span><br>自算映射 vs VPD 0xC2，不符即 WP</div></div>
+      <div class="arrowdown"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer ufs fold" tabindex="0"><b>winufs.sys</b> <span class="sub brief">虚拟 LUN → 白名单 → 真实 LUN + ICE</span>
+        <div class="detail">StorPort miniport，只导入 storport.sys。虚拟 LUN「WINUFS Android userdata」→ <code>UkeVlunCheckWrite</code>（二分查找范围）→ 真实 LUN WRITE(16)＋FUA → <code>UkeUfsCryptoMetadataFor</code>（isWrite 再核范围，必须带 metadata 密钥，绝不写明文）；UNMAP/WRITE SAME/FORMAT/WRITE BUFFER 一律拒绝。同步模式 <code>StorSynchronizeHalfDuplex</code>：提交与完成共用一把锁。</div>
+        <div class="side"><span class="badge b2">L2 最终执行</span><br>白名单外 → DATA PROTECT，计数并记第一笔 LBA</div></div>
+      <div class="arrowdown"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer hc fold" tabindex="0"><b>UFS 主控制器</b> <span class="sub brief">传统单门铃 + 单中断，ICE 内联加解密</span>
+        <div class="detail">UFSHCI 4.0，Qualcomm，<code>0x01D84000</code>，GIC SPI 297。winufs 用传统 UTRL 单门铃（31 槽 + 1 内部槽），中断全落在 CPU0；Android 用 MCQ（8 队列、8 个 MSI 分散多核）。ICE 内联加解密：HWKM 包装密钥在 slot 0，DUN＝<code>lba − 分区起点</code>（4K 单位），与 Android 读写一致。链路 HS-G5 x2。</div></div>
+      <div class="arrowdown"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer dev fold" tabindex="0"><b>UFS 设备</b> <span class="sub brief">LUN 0 的 userdata，只覆写 pe.vhdx 的块</span>
+        <div class="detail">LUN 0 上的 userdata 分区（metadata 加密的 f2fs）。<code>/vhdx/pe.vhdx</code>：pinned、fallocate、2421 段，只有这些数据块被覆写。WriteBooster 在 winufs 下未开启（Android 下开启）。</div>
+        <div class="side"><span class="badge b1">L1 来源</span><br>AuxOS 现场算出，经交接区传入</div></div>
+    </div>
+  </div>
+  <div>
+    <h3>交接前（UEFI 阶段）bootmgr/winload 的读路径</h3>
+    <div class="stack">
+      <div class="layer" style="background:#f4eefb;margin-right:0"><b>bootmgr / winload</b> <span class="sub">普通 <code>device=partition=</code>，当作物理盘</span></div>
+      <div class="arrowdown" style="margin-right:0"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer" style="background:#fbf3e9;margin-right:0"><b>AuxOS EFI 块提供者</b> <span class="sub">发布所有盘；dm 盘只读</span></div>
+      <div class="arrowdown" style="margin-right:0"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer" style="background:#fbf3e9;margin-right:0"><b>vhdmap dm 盘</b> <span class="sub">linear/zero 表（f2fs extent＋VHDX BAT），已扫描分区</span></div>
+      <div class="arrowdown" style="margin-right:0"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer" style="background:#fbf3e9;margin-right:0"><b>userdata-view</b> <span class="sub">metadata 密钥解密后的 userdata 只读视图</span></div>
+      <div class="arrowdown" style="margin-right:0"><svg width="14" height="16"><path d="M7 0v12M2 8l5 6 5-6" stroke="#7a8494" stroke-width="2" fill="none"/></svg></div>
+      <div class="layer" style="background:#eef1f5;margin-right:0"><b>AuxOS UFS 驱动</b> <span class="ro">qcom_ufs.readonly=1</span></div>
+    </div>
+    <p class="note">ExitBootServices 之后这条路径消失，Windows 用 winufs ＋ f2fsvd 重建「同一块盘」（内核按 GPT 磁盘 GUID 认出启动盘）。为什么不用 BCD 的 <code>vhd=</code>：bootmgr/winload 读不了 f2fs，见 winf2fs <code>docs/vhdx-boot-plan.md</code>。</p>
+  </div>
+</div>
+
+<div class="safety">
+  <div class="box l1box fold" tabindex="0">
+    <h3><span class="badge b1">L1</span> AuxOS：生成白名单（独立来源）</h3>
+    <p class="brief">每次开机现场核对并生成</p>
+    <ul class="detail">
+      <li>每次开机现场算，不用 Android 留下的旧清单（GC 可能解除 pin 搬块）</li>
+      <li>内核 f2fs 读取器核对 pinned、SIT 有效、没有空洞，逐段比对 dm linear</li>
+      <li>写入交接区 v2：magic、userdata GPT GUID、排序不相交的范围</li>
+      <li>AuxOS 自己全程只读；核对不过就不发布（Windows 只读，最多 0xED 蓝屏，不会写坏）</li>
+    </ul>
+  </div>
+  <div class="box l2box fold" tabindex="0">
+    <h3><span class="badge b2">L2</span> winufs：强制执行（最终把关）</h3>
+    <p class="brief">只放行白名单内的写，加密层再核一次</p>
+    <ul class="detail">
+      <li>交接区解析不过 → 整份作废，只读</li>
+      <li>虚拟 LUN 只收整段落在单个范围内的 WRITE(10/16)</li>
+      <li>加密层 isWrite 第二次独立核对；没有密钥不写</li>
+      <li>有有效白名单才清 MODE SENSE WP；VPD 0xC2 输出范围和接受/拒绝计数</li>
+      <li>第 84 轮：越界、跨范围尾、GPT 区的写入全部 DATA PROTECT（refused 1→4、accepted 0）</li>
+    </ul>
+  </div>
+  <div class="box l3box fold" tabindex="0">
+    <h3><span class="badge b3">L3</span> f2fsvd：交叉核对</h3>
+    <p class="brief">用自己的 f2fs 代码复算，不一致就只读</p>
+    <ul class="detail">
+      <li>用 Windows 端自己的 f2fs 代码计算 VHDX 映射</li>
+      <li>开启写入前读 VPD 0xC2：每个已分配块都必须在某个范围内，否则自报 WP 并记录第一处不一致</li>
+      <li>不比较总块数（白名单可能是多个 VHDX 的并集）</li>
+      <li><code>WinufsOnly=1</code>：不把真实 LUN 0 当后端（第 82 轮教训）</li>
+    </ul>
+  </div>
+</div>
+<p class="note">不做的事：不改文件大小、不扩展、不 TRIM；不写 userdata 以外的任何分区或 LUN；不修改 GPT；白名单有任何疑问一律退回只读。</p>
+
+<!-- ======================================================= 3 -->
+<h2 id="handoff">3. 密钥与白名单交接区（v2，64 KiB）</h2>
+<p class="note">AuxOS <code>include/kernel/storage/ufs-key-handoff.h</code> ⇄ winufs <code>src/uke_ufs_handoff.h</code>（同一布局，小端）。物理连续、&lt;4 GiB、EfiReservedMemoryType，作为 UFS 控制器 <code>_CRS</code> 的第二个内存资源发布；winufs 在 FindAdapter 里复制后清除。</p>
+<div class="region">
+  <div class="hdr"><b>第 0 页（0–4095）</b><br>
+    <code>magic "UFKH"</code>、<code>version=2</code>、count、<code>lun</code>、<code>start_sector</code>/<code>sectors</code>（userdata 范围）、<code>data_unit=4096</code>、<code>partition_guid</code>、<code>write_offset=4096</code>、<code>write_count</code><br>
+    最多 8 个密钥项（每项 136 B）：role 1＝metadata（dm-default-key）、2＝DE system、3＝DE user0；100 字节 HWKM 临时包装密钥，没有原始密钥、没有 PIN</div>
+  <div class="rng"><b>4096–65535：可写范围表</b><br>
+    <code>{u32 start, u32 count}</code> × write_count（上限 7680），单位＝分区内 4K data unit，排序、不相交<br>
+    pe.vhdx 实测 2421 段；<code>write_count=0</code> ⇒ userdata 对 Windows 只读</div>
+</div>
+<div class="ruler"><span style="flex:0 0 31%">0</span><span style="flex:1">4 KiB</span><span>64 KiB</span></div>
+
+<!-- ======================================================= 4 -->
+<h2 id="ctl">4. 控制与调试平面</h2>
+<div class="box">
+<svg viewBox="0 -26 1180 372" width="100%" style="max-width:1180px;display:block" font-family="inherit" font-size="13">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7a8494"/></marker>
+  </defs>
+  <rect x="20" y="40" width="230" height="120" rx="8" fill="#eef0fb" stroke="#5b6bd6"/>
+  <text x="135" y="66" text-anchor="middle" font-weight="700">Linux 开发机</text>
+  <text x="135" y="90" text-anchor="middle" font-size="12">round.sh（流程总控）</text>
+  <text x="135" y="110" text-anchor="middle" font-size="12">host.py → 在调试主机跑 .ps1</text>
+  <text x="135" y="130" text-anchor="middle" font-size="12">Android 下用无线 adb</text>
+  <rect x="380" y="20" width="330" height="290" rx="8" fill="#eef0fb" stroke="#5b6bd6"/>
+  <text x="545" y="46" text-anchor="middle" font-weight="700">Windows 调试主机</text>
+  <text x="545" y="66" text-anchor="middle" font-size="12">USB-EEM 网卡 169.254.3.4/16</text>
+  <rect x="398" y="80" width="294" height="40" rx="5" fill="#fff" stroke="#c9d0da"/>
+  <text x="410" y="104" font-size="12">kd.exe <tspan font-family="monospace">-k net:port=50000</tspan>（kd.ps1）</text>
+  <rect x="398" y="128" width="294" height="40" rx="5" fill="#fff" stroke="#c9d0da"/>
+  <text x="410" y="152" font-size="12">ssh → 169.254.3.5:22（pe.ps1，/32 路由）</text>
+  <rect x="398" y="176" width="294" height="40" rx="5" fill="#fff" stroke="#c9d0da"/>
+  <text x="410" y="200" font-size="12">announce 接收 UDP 50052（wait-pe.ps1，备用）</text>
+  <rect x="398" y="224" width="294" height="40" rx="5" fill="#fff" stroke="#c9d0da"/>
+  <text x="410" y="248" font-size="12">adb：put-vhdx / stage-vhdx / efi-run</text>
+  <text x="545" y="292" text-anchor="middle" font-size="12" fill="#5d6878">usbipd：USB 由调试主机自己持有</text>
+  <rect x="850" y="20" width="310" height="290" rx="8" fill="#fff" stroke="#1d2430"/>
+  <text x="1005" y="46" text-anchor="middle" font-weight="700">手机（USB DWC3，同一根线）</text>
+  <rect x="868" y="62" width="274" height="54" rx="5" fill="#ecf7f0" stroke="#2f9e5b"/>
+  <text x="880" y="84" font-size="12" font-weight="700">Android</text>
+  <text x="880" y="104" font-size="12">adb（<tspan font-family="monospace">18d1:…</tspan>），另开 adb tcpip</text>
+  <rect x="868" y="124" width="274" height="54" rx="5" fill="#fbf3e9" stroke="#c7771f"/>
+  <text x="880" y="146" font-size="12" font-weight="700">AuxiliaryOS</text>
+  <text x="880" y="166" font-size="12">adb gadget（<tspan font-family="monospace">1d6b:1040</tspan>）</text>
+  <rect x="868" y="186" width="274" height="104" rx="5" fill="#eaf3fb" stroke="#1f7fc7"/>
+  <text x="880" y="208" font-size="12" font-weight="700">Windows：KDNET EEM（<tspan font-family="monospace">045E:064D</tspan>）</text>
+  <text x="880" y="228" font-size="12">KD：UDP 50000（bootmgr/winload/内核）</text>
+  <text x="880" y="248" font-size="12">网络共用这块网卡：169.254.3.5/16</text>
+  <text x="880" y="268" font-size="12">pe-sshd TCP 22（防火墙只允许 .3.4）</text>
+  <text x="880" y="285" font-size="12">wpeutil reboot → 回 Android</text>
+  <line x1="250" y1="100" x2="378" y2="100" stroke="#7a8494" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="314" y="90" text-anchor="middle" font-size="11.5" fill="#5d6878">host.py</text>
+  <path d="M135 40 V-12 H1100 V18" fill="none" stroke="#2f9e5b" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+  <text x="780" y="-16" text-anchor="middle" font-size="11.5" fill="#2f9e5b">无线 adb（Android 阶段：kexec）</text>
+  <line x1="692" y1="100" x2="866" y2="228" stroke="#1f7fc7" stroke-width="2" stroke-dasharray="6 4" marker-start="url(#ah)" marker-end="url(#ah)"/>
+  <line x1="692" y1="148" x2="866" y2="262" stroke="#c0457a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ah)"/>
+  <line x1="866" y1="276" x2="692" y2="196" stroke="#c0457a" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#ah)"/>
+  <line x1="692" y1="244" x2="866" y2="150" stroke="#c7771f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ah)"/>
+  <line x1="692" y1="244" x2="866" y2="92" stroke="#2f9e5b" stroke-width="1.5" stroke-dasharray="6 4" marker-end="url(#ah)"/>
+  <text x="780" y="336" text-anchor="middle" font-size="11.5" fill="#5d6878">一根 USB 线，按阶段换身份</text>
+</svg>
+<p class="note">同一时间只能有一个 adb server 通过 USB 连手机：调试主机 <code>usbipd unbind</code> 后自己持有 USB；开发机在 Android 阶段通过 <code>adb tcpip</code> + <code>adb connect</code> 的无线 adb 执行 kexec（usbip 自动挂载在 Android 开机后会反复跳，不再依赖）。WinPE 的 sshd 不能传文件，工具要打进镜像，或 base64 分段 + certutil。</p>
+</div>
+
+<!-- ======================================================= 5 -->
+<h2 id="perf">5. 实测性能（第 95 轮，DiskSpd 2.3 ARM64，WinPE 10.0.28000.1450）与 Android 基线</h2>
+<div class="grid2">
+<div>
+<table>
+  <tr><th>测试（同一台手机）</th><th>Android</th><th>Windows（X: 上文件）</th><th>Windows（userdata 裸盘）</th><th>差距</th></tr>
+  <tr><td>顺序读 1M QD8</td><td class="num">4280 MiB/s</td><td class="num">4198 MiB/s</td><td class="num">—</td><td>持平（HS-G5 x2 上限）</td></tr>
+  <tr><td>顺序写 1M QD8</td><td class="num">1393 MiB/s</td><td class="num">642 MiB/s</td><td class="num">—</td><td class="gap">2.2 倍</td></tr>
+  <tr><td>随机读 4K QD1</td><td class="num">0.077 ms</td><td class="num">0.102 ms</td><td class="num">0.125 ms</td><td>1.3–1.6 倍</td></tr>
+  <tr><td>随机读 4K QD32</td><td class="num">151K IOPS</td><td class="num">73.6K</td><td class="num">81K</td><td class="gap">约 2 倍</td></tr>
+  <tr><td>随机写 4K QD1</td><td class="num">0.031 ms</td><td class="num">0.049 ms</td><td class="num">—</td><td>1.6 倍</td></tr>
+  <tr><td>随机写 4K QD32</td><td class="num">5.1K（f2fs 非原地写，不可比）</td><td class="num">123.5K</td><td class="num">—</td><td>—</td></tr>
+</table>
+<p class="note">Windows 用 <code>-Sh</code>（关缓存、写带 FUA）；Android 用 <code>scripts/warsaw/ufsbench.c</code>（O_DIRECT，N 线程各 1 个请求）。完整数据见 <code>docs/vhdx-disk-perf.md</code>。</p>
+</div>
+<div class="box fold" tabindex="0">
+  <h3>为什么慢（摘自 docs/vhdx-disk-perf.md）</h3>
+  <p class="brief">WriteBooster 没开；完成处理全挤在 CPU0</p>
+  <ul class="detail" style="margin:0;padding-left:18px;font-size:12.8px">
+    <li><b>顺序写：winufs 没开 WriteBooster。</b>Android 下 <code>wb_enable=true</code>；这是易失性 flag，winufs 重新初始化后就是关的，写入直落 TLC。带不带 FUA、QD8 还是 QD32 都卡在 640–670 MiB/s。</li>
+    <li><b>高队列随机读：完成处理全在 CPU0。</b>传统单门铃 + 单中断 + 半双工同步；QD32 时 CPU0 内核占用 84%，其余核 5–30%。Android 用 MCQ，8 个 MSI 分散多核。</li>
+    <li><b>QD1 延迟多 25–60%：</b>每笔都经 CPU0 中断 + Storport 半双工路径；f2fsvd/VHDX 再加约 0.02 ms。</li>
+    <li><b>偶发约 0.5 s 停顿：</b>只在 Windows 出现，userdata 裸盘也有，在 winufs 或更下层，待查。</li>
+    <li><b>改进方向：</b>开 WriteBooster（只改易失性 flag 0x0E/0x0F/0x10）→ FullDuplex + DPC 重定向分散完成 → MCQ + MSI。</li>
+  </ul>
+</div>
+</div>
+
+<!-- ======================================================= 6 -->
+<h2 id="legend">6. 图例</h2>
+<div class="legend">
+  <span><span class="sw" style="background:var(--host)"></span>开发机 / 调试主机</span>
+  <span><span class="sw" style="background:var(--android)"></span>Android</span>
+  <span><span class="sw" style="background:var(--aux)"></span>AuxiliaryOS</span>
+  <span><span class="sw" style="background:var(--uefi)"></span>UEFI 阶段（bootmgr / winload）</span>
+  <span><span class="sw" style="background:var(--kern)"></span>Windows 内核与驱动</span>
+  <span><span class="sw" style="background:var(--pe)"></span>WinPE 用户态</span>
+</div>
+<div class="legend" style="margin-top:10px">
+  <span><svg width="46" height="12"><line x1="0" y1="6" x2="38" y2="6" stroke="#4a5565" stroke-width="2"/><path d="M36 1l8 5-8 5z" fill="#4a5565"/></svg> 启动/数据流程</span>
+  <span><svg width="46" height="12"><line x1="0" y1="6" x2="38" y2="6" stroke="#7a8494" stroke-width="2" stroke-dasharray="5 4"/><path d="M36 1l8 5-8 5z" fill="#7a8494"/></svg> 控制/调试平面（主机 ↔ 手机）</span>
+  <span><span class="badge b1">L1</span> AuxOS 生成白名单</span>
+  <span><span class="badge b2">L2</span> winufs 强制执行</span>
+  <span><span class="badge b3">L3</span> f2fsvd 交叉核对</span>
+  <span><span class="ro">UFS 只读</span> 该阶段 UFS 只读</span>
+  <span><b style="color:var(--kern)">⋯</b> 有折叠内容，鼠标停留或点按展开</span>
+  <span><span class="unv">未核实</span> 仓库内找不到直接依据</span>
+</div>
+
+<!-- ======================================================= 7 -->
+<h2 id="src">7. 依据与未核实项</h2>
+<div class="grid2">
+<div>
+<h3>依据</h3>
+<ol class="src">
+  <li>winufs <code>docs/vhdx-write-plan.md</code>、<code>docs/vhdx-disk-perf.md</code>、<code>docs/debug-workflow.md</code>、<code>docs/storage.md</code>、<code>docs/kdnet.md</code>、<code>docs/plan.md</code>、<code>docs/sm8750.md</code></li>
+  <li>winf2fs <code>docs/vhdx-boot-plan.md</code>、<code>docs/design.md</code>、<code>boot/vd/vd.c</code>、<code>boot/vd/disk.c</code></li>
+  <li><code>scripts/warsaw/</code>：round.sh、kexec-auxos.sh、make-vhdx.ps1、put-vhdx.ps1、stage-vhdx.ps1、efi-run.ps1、kd.ps1、pe.ps1、ufsbench.c</li>
+  <li><code>scripts/pe-ssh/</code>：README.md、pe57.cmd、boot57.cmd、netup.go、unattend.xml；调试主机 <code>pe46\overlay93</code> 的 startnet.cmd（第 93 轮打印核对）</li>
+  <li>BYDJ boot.wim 内的 <code>winpeshl.ini</code>、<code>WinPE initialization.ps1</code>、<code>StartUp.cmd</code>（解包核对）</li>
+  <li>AuxiliaryOS（887339c40）：<code>user/vhdmap/main.c</code>、<code>user/esysmgr/units/vhdmap.yaml</code>、<code>include/stdc/linux/aux-fbe.h</code>、<code>include/kernel/storage/ufs-key-handoff.h</code>、<code>kernel/drivers/soc/firmware/qcom-qtee/metadata.c</code>、<code>user/efi/main.c</code></li>
+  <li>winufs <code>src/</code>：uke_ufs_handoff、uke_ufs_vlun、uke_ufs_storport.c、uke_ufs_crypto、uke_ufs_cryptoinit、uke_ufs_hwinit.c</li>
+</ol>
+</div>
+<div>
+<h3>说明 / 未核实 / 刻意略去</h3>
+<ul style="font-size:12.8px;padding-left:18px">
+  <li>块数：AuxOS 报的 2098176 块 × 4096 ＝ 8594128896 字节，正好是 pe.vhdx 整个文件大小（8 GiB 数据 + 4 MiB 头部区）；f2fsvd 的 2097152 块是 8 GiB 数据负载</li>
+  <li>平铺启动时 f2fs.sys 是否也把 userdata 虚拟盘的 Basic Data 分区挂成卷：第 84 轮 RAM WinPE 有 D:，平铺启动下没有记录 <span class="unv">未核实</span>，所以流程图没画</li>
+  <li>约 0.5 s 偶发 I/O 停顿的来源（待查）</li>
+  <li>不含任何密码、密钥、设备序列号、主机账号或内网地址（KDNET 配对密钥、SSH 公钥也已略去）</li>
+</ul>
+</div>
+</div>
+</main>
+
+<script>
+// Connectors between swimlane cards: [from, to, kind]; kind "c" = control plane (dashed)
+const EDGES = [
+  ["s1","s2"],["s2","s2b","c"],["s2b","s4h"],["s4h","s4","c"],["s4","s5"],["s5","s6"],["s6","s7"],["s7","s8"],
+  ["s8","s9h"],["s9h","s9","c"],["s9","s10h"],["s10h","s10","c"],["s10","s11"],["s11","s12"],["s12","s12h","c"],
+  ["s12","s13"],["s13","s14"],["s14","s15"],["s15","s16"],["s16","s17"],["s17","s18"],["s18","s19"],
+  ["s19h","s19","c"],["s20h","s20","c"],["s20","s21"]
+];
+function draw(){
+  const swim=document.getElementById('swim'), svg=document.getElementById('wires');
+  const W=swim.scrollWidth, H=swim.scrollHeight;
+  svg.setAttribute('width',W); svg.setAttribute('height',H); svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const base=swim.getBoundingClientRect();
+  let out=`<defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#4a5565"/></marker>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7a8494"/></marker></defs>`;
+  for(const [f,t,k] of EDGES){
+    const a=document.getElementById(f), b=document.getElementById(t); if(!a||!b) continue;
+    const r1=a.getBoundingClientRect(), r2=b.getBoundingClientRect();
+    const A={l:r1.left-base.left,r:r1.right-base.left,t:r1.top-base.top,b:r1.bottom-base.top};
+    const B={l:r2.left-base.left,r:r2.right-base.left,t:r2.top-base.top,b:r2.bottom-base.top};
+    let x1,y1,x2,y2,d;
+    const sameCol=Math.abs((A.l+A.r)/2-(B.l+B.r)/2)<20;
+    if(sameCol){
+      x1=(A.l+A.r)/2; y1=A.b; x2=(B.l+B.r)/2; y2=B.t;
+      d=`M${x1} ${y1} L${x2} ${y2-1}`;
+    }else if(B.t>=A.b-4){
+      x1=(A.l+A.r)/2; y1=A.b; x2=(B.l+B.r)/2; y2=B.t;
+      const my=(y1+y2)/2;
+      d=`M${x1} ${y1} C${x1} ${my+20} ${x2} ${my-20} ${x2} ${y2-1}`;
+    }else{
+      const right=B.l>A.r;
+      x1=right?A.r:A.l; y1=(A.t+A.b)/2; x2=right?B.l:B.r; y2=(B.t+B.b)/2;
+      const dx=(x2-x1)/2;
+      d=`M${x1} ${y1} C${x1+dx} ${y1} ${x2-dx} ${y2} ${x2+(right?-1:1)} ${y2}`;
+    }
+    out+= k==='c'
+      ? `<path d="${d}" fill="none" stroke="#7a8494" stroke-width="1.8" stroke-dasharray="6 4" marker-end="url(#a2)"/>`
+      : `<path d="${d}" fill="none" stroke="#4a5565" stroke-width="1.8" marker-end="url(#a1)"/>`;
+  }
+  svg.innerHTML=out;
+}
+window.addEventListener('load',draw);
+window.addEventListener('resize',()=>{clearTimeout(window.__t);window.__t=setTimeout(draw,80)});
+</script>
+</body>
+</html>
