@@ -4,9 +4,132 @@
 #include <string.h>
 #include "../src/uke_ufs_hw.h"
 #include "../src/uke_ufs_codec.h"
+#include "../src/uke_ufs_crypto.h"
 
 static unsigned int checks;
 #define CHECK(condition) do { assert(condition); ++checks; } while (0)
+
+static void test_crypto(void) {
+    UKE_UFSHCI_UTRD utrd;
+    UKE_UFS_CRYPTO_CAP cap;
+    UKE_UFS_CRYPTO_TABLE t;
+    const uint8_t id1[16] = {1, 2, 3}, id2[16] = {9}, zero[16] = {0};
+    uint32_t entries[3] = {
+        (UFS_CRYPTO_KEY_256 << 16) | (0x01u << 8) | UFS_CRYPTO_ALG_AES_XTS,                    /* 512 B only */
+        (2u << 16) | (UFS_CRYPTO_DU_4096 << 8) | UFS_CRYPTO_ALG_AES_XTS,                         /* 128-bit key */
+        (UFS_CRYPTO_KEY_256 << 16) | ((UFS_CRYPTO_DU_4096 | 1u) << 8) | UFS_CRYPTO_ALG_AES_XTS,
+    };
+    uint32_t meta, fbe, fbe2, h;
+    uint8_t cci = 0xEEu, slot;
+    uint64_t dun = 0;
+
+    /* capabilities: crypto bit, count bounds, AES-256-XTS with 4096-byte data units */
+    CHECK(UkeUfsParseCryptoCap(UFS_CAP_CRYPTO_SUPPORT, (15u << 8) | 3u, entries, 3u, &cap));
+    CHECK(cap.NumSlots == 16u && cap.CapIndex == 2u);
+    CHECK(!UkeUfsParseCryptoCap(0u, (15u << 8) | 3u, entries, 3u, &cap));
+    CHECK(!UkeUfsParseCryptoCap(UFS_CAP_CRYPTO_SUPPORT, (15u << 8) | 2u, entries, 3u, &cap));
+    CHECK(!UkeUfsParseCryptoCap(UFS_CAP_CRYPTO_SUPPORT, (15u << 8) | 4u, entries, 3u, &cap));
+    CHECK(!UkeUfsParseCryptoCap(UFS_CAP_CRYPTO_SUPPORT, 15u << 8, entries, 3u, &cap));
+
+    /* UTRD: CE = Dw0 bit 23, CCI = Dw0[7:0], DUN little-endian in Dw1 (low) and Dw3 (high); rest untouched */
+    UkeUfsEncodeUtrd(&utrd, 0x123456780ull, 2u, 0x80u, 0x80u, 0x100u, 3u);
+    {
+        UKE_UFSHCI_UTRD plain = utrd;
+        const uint8_t* b = (const uint8_t*)&utrd;
+        CHECK(!(utrd.Dw0 & UFS_UTRD_DW0_CE) && !(utrd.Dw0 & 0xFFu) && !utrd.Dw1 && !utrd.Dw3);
+        UkeUfsEncodeUtrdCrypto(&utrd, 0x0Bu, 0x0000002A00000007ull);
+        CHECK(b[0] == 0x0Bu && (b[2] & 0x80u) && b[4] == 0x07u && b[7] == 0 && b[12] == 0x2Au && b[15] == 0);
+        CHECK((utrd.Dw0 & ~(UFS_UTRD_DW0_CE | 0xFFu)) == plain.Dw0 && utrd.Dw2 == plain.Dw2);
+        CHECK(memcmp(&utrd.UcdBa, &plain.UcdBa, 16u) == 0);
+    }
+
+    /* binding rules */
+    UkeUfsCryptoInit(&t, 16u);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 16u, 0u, 1000u, 500u, NULL, &meta) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 0u, 0u, 1000u, 0u, NULL, &meta) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 0u, 0u, UINT64_MAX, 2u, NULL, &meta) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 0u, 0u, 1000u, 500u, id1, &meta) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 1u, 0u, 1000u, 500u, zero, &fbe) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 0u, 0u, 1000u, 500u, NULL, &meta) == UKE_UFS_CRYPTO_OK);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 2u, 0u, 1000u, 500u, NULL, &h) == UKE_UFS_CRYPTO_EBUSY);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 0u, 0u, 1000u, 500u, id1, &fbe) == UKE_UFS_CRYPTO_EBUSY);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 1u, 0u, 1000u, 500u, id1, &fbe) == UKE_UFS_CRYPTO_OK);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 2u, 0u, 1000u, 500u, id1, &h) == UKE_UFS_CRYPTO_EBUSY);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 2u, 0u, 1000u, 500u, id2, &fbe2) == UKE_UFS_CRYPTO_OK);
+    CHECK(UkeUfsCryptoFindFbe(&t, id2, &h) == UKE_UFS_CRYPTO_OK && h == fbe2);
+    CHECK(UkeUfsCryptoSlot(&t, fbe, &slot) == UKE_UFS_CRYPTO_OK && slot == 1u);
+
+    /* metadata: transparent for reads inside the partition, DUN relative to its start */
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_ENOTREADY);
+    CHECK(UkeUfsCryptoMarkProgrammed(&t, meta) == UKE_UFS_CRYPTO_OK);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 0, &cci, &dun) == 1 && cci == 0u && dun == 0u);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1492u, 8u, 0, &cci, &dun) == 1 && dun == 492u);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 992u, 8u, 0, &cci, &dun) == 0);       /* just before */
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1500u, 8u, 0, &cci, &dun) == 0);      /* just after */
+    CHECK(UkeUfsCryptoMetadataFor(&t, 1u, 1000u, 8u, 0, &cci, &dun) == 0);      /* other LUN */
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 996u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_ERANGE);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1496u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_ERANGE);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, UINT64_MAX - 2u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+
+    /* FBE: handle, purpose, range, write, DUN carry, programming */
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 4u, 0x500000010ull, 0, &cci) == UKE_UFS_CRYPTO_ENOTREADY);
+    CHECK(UkeUfsCryptoMarkProgrammed(&t, fbe) == UKE_UFS_CRYPTO_OK);
+    cci = 0xEEu;
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 4u, 0x500000010ull, 0, &cci) == UKE_UFS_CRYPTO_OK && cci == 1u);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, meta, 0u, 1100u, 4u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ESTALE);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 4u, 0x10u, 1, &cci) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 0u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 2u, 0x5FFFFFFFFull, 0, &cci) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 1u, 0x5FFFFFFFFull, 0, &cci) == UKE_UFS_CRYPTO_OK);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1497u, 4u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ERANGE);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 999u, 1u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ERANGE);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 2u, 1100u, 1u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ERANGE);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, UINT64_MAX, 2u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_EINVAL);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe ^ 0x100u, 0u, 1100u, 1u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ESTALE);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, 0u, 0u, 1100u, 1u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ESTALE);
+
+    /* reset: every key must be programmed again; revoke: every handle goes stale */
+    UkeUfsCryptoReset(&t);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 1u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ENOTREADY);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_ENOTREADY);
+    UkeUfsCryptoRevokeAll(&t);
+    CHECK(UkeUfsCryptoMarkProgrammed(&t, fbe) == UKE_UFS_CRYPTO_ESTALE);
+    CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 1u, 0x10u, 0, &cci) == UKE_UFS_CRYPTO_ESTALE);
+    CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 0, &cci, &dun) == 0);
+    CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 1u, 0u, 1000u, 500u, id1, &h) == UKE_UFS_CRYPTO_OK && h != fbe);
+    CHECK(t.NumSlots == 16u);
+
+    /* CDB ranges and the ordinary-request decision */
+    {
+        const uint8_t r6[6] = {0x08u, 0x01u, 0x02u, 0x03u, 0x00u, 0x00u};
+        const uint8_t r10[10] = {0x28u, 0, 0, 0, 0x03u, 0xE8u, 0, 0, 0x08u, 0};
+        const uint8_t w10[10] = {0x2Au, 0, 0, 0, 0x03u, 0xE8u, 0, 0, 0x08u, 0};
+        const uint8_t r12[12] = {0xA8u, 0, 0, 0, 0x05u, 0xD4u, 0, 0, 0, 0x10u, 0, 0};
+        const uint8_t r16[16] = {0x88u, 0, 0, 0, 0, 0x01u, 0, 0, 0, 0x02u, 0, 0, 0, 0x04u, 0, 0};
+        const uint8_t inq[6] = {0x12u, 0, 0, 0, 36u, 0};
+        uint64_t lba = 0;
+        uint32_t blocks = 0;
+        CHECK(UkeUfsCdbRwRange(r6, 6u, &lba, &blocks) == 1 && lba == 0x10203u && blocks == 256u);
+        CHECK(UkeUfsCdbRwRange(r10, 10u, &lba, &blocks) == 1 && lba == 1000u && blocks == 8u);
+        CHECK(UkeUfsCdbRwRange(w10, 10u, &lba, &blocks) == 2);
+        CHECK(UkeUfsCdbRwRange(r12, 12u, &lba, &blocks) == 1 && lba == 1492u && blocks == 16u);
+        CHECK(UkeUfsCdbRwRange(r16, 16u, &lba, &blocks) == 1 && lba == 0x100000002ull && blocks == 4u);
+        CHECK(UkeUfsCdbRwRange(r16, 10u, &lba, &blocks) == 0);
+        CHECK(UkeUfsCdbRwRange(inq, 6u, &lba, &blocks) == 0);
+
+        CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 0u, 0u, 1000u, 500u, NULL, &meta) == UKE_UFS_CRYPTO_OK);
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, r10, 10u, 8u * 4096u, &cci, &dun) == UKE_UFS_CRYPTO_ENOTREADY);
+        CHECK(UkeUfsCryptoMarkProgrammed(&t, meta) == UKE_UFS_CRYPTO_OK);
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, r10, 10u, 8u * 4096u, &cci, &dun) == 1 && cci == 0u && dun == 0u);
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, r12, 10u, 16u * 4096u, &cci, &dun) == 0);         /* short CDB: not a read */
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, r10, 10u, 8u * 4096u - 512u, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, w10, 10u, 8u * 4096u, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, inq, 6u, 36u, &cci, &dun) == 0);
+        CHECK(UkeUfsCryptoForCdb(&t, 0u, r16, 16u, 4u * 4096u, &cci, &dun) == 0);         /* far past it */
+        CHECK(UkeUfsCryptoForCdb(&t, 1u, r10, 10u, 8u * 4096u, &cci, &dun) == 0);
+    }
+}
 
 int main(void) {
     UKE_UFS_UCD_SLOT slot;
@@ -499,6 +622,7 @@ int main(void) {
     CHECK(!UkeUfsAppendPrdtSegment(slot.Prdt, UFS_DUMP_MAX_PRDT_ENTRIES, 0u, 0x1000u, 4095u));
     CHECK(!UkeUfsIsWriteAllowed(0u, 0u, (const uint8_t[]){0x7Fu}, 1u, 0u,
                                 UFS_UKE_WINDOWS_FIRST, UFS_UKE_WINDOWS_LAST));
+    test_crypto();
     printf("UKE_UFS_HOST_TEST=PASS (%u assertions passed)\n", checks);
     return 0;
 }

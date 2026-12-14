@@ -465,6 +465,7 @@ static BOOLEAN UkeUfsResetBusCommon(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN In
         UkeUfsMemBarrier();
     }
     Ext->InReset = TRUE;
+    UkeUfsCryptoReset(&Ext->Crypto);    /* HCE cycles clear the keyslots: reprogram before encrypted I/O */
     Ext->AdapterReady = FALSE;
     UkeUfsMemZero(&clrCtx, sizeof(clrCtx));
     if (InterruptLockHeld) {
@@ -681,6 +682,9 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     ULONG xferLen;
     uint32_t dd = UFS_TRD_DD_NONE;
     uint16_t prdtCount = 0u;
+    int crypt = 0;
+    uint8_t cryptCci = 0u;
+    uint64_t cryptDun = 0u;
     UKE_UFS_UCD_SLOT* ucd;
     uint64_t ucdPhys;
     const UCHAR* cdb;
@@ -982,6 +986,18 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
         return TRUE;
     }
 
+    /*
+     * Inline crypto: reads inside a bound metadata partition are decrypted with its slot and DUN; anything
+     * else touching it (writes, partial data units, keys not reprogrammed after a reset) is refused.
+     */
+    crypt = ext->DumpMode != 0u ? 0 :
+            UkeUfsCryptoForCdb(&ext->Crypto, lun, cdb, cdbLen, xferLen, &cryptCci, &cryptDun);
+    if (crypt < 0 || (crypt > 0 && dd != UFS_TRD_DD_READ)) {
+        UkeUfsCompleteWithSense(ext, req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);
+        return TRUE;
+    }
+
     slot = UkeUfsAllocSlot(ext);
     if (slot >= ext->MaxScsiSlots) {
         SrbSetSrbStatus(req, SRB_STATUS_BUSY);
@@ -1093,6 +1109,9 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
         UFS_UCD_PRDT_OFFSET_BYTES,
         prdtCount
     );
+    if (crypt > 0) {
+        UkeUfsEncodeUtrdCrypto(&ext->Utrl[slot], cryptCci, cryptDun);
+    }
 
     UkeUfsSubmitSlot(ext, slot, req);
     return TRUE;

@@ -36,6 +36,7 @@ FORCEINLINE VOID UkeUfsMemBarrier(VOID) {
 
 #include "uke_ufs_hw.h"
 #include "uke_ufs_codec.h"
+#include "uke_ufs_crypto.h"
 #include "../include/uke_ufs_rpmb_if.h"
 
 #ifdef __cplusplus
@@ -106,6 +107,12 @@ typedef struct _UKE_UFS_EXTENSION {
 
     UKE_UFS_CONFIG      Config;
     UKE_UFS_TELEMETRY   Telemetry;
+    /*
+     * Inline crypto (P2, read-only): keyslot bindings checked on every request. Empty until a key is bound,
+     * so requests stay plain; CryptoCap.NumSlots == 0 when the controller has no AES-256-XTS/4 KiB unit.
+     */
+    UKE_UFS_CRYPTO_CAP   CryptoCap;
+    UKE_UFS_CRYPTO_TABLE Crypto;
     UKE_UFS_DUMP_PRIVATE_DATA DumpData;
     UKE_UFS_SRB_EXT      DumpSrb;
 

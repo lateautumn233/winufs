@@ -651,6 +651,35 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
     Ext->Telemetry.Cap = UkeUfsRegRead(Ext, UFS_REG_CAP);
     Ext->Telemetry.Ver = UkeUfsRegRead(Ext, UFS_REG_VER);
 
+    /* Inline crypto capabilities; a re-initialization drops every keyslot binding (stale handles). */
+    {
+        ULONG entries[16];
+        ULONG ccap = 0u, count = 0u;
+        UkeUfsMemZero(&Ext->CryptoCap, sizeof(Ext->CryptoCap));
+        if ((Ext->Telemetry.Cap & UFS_CAP_CRYPTO_SUPPORT) != 0u && Ext->MmioLength >= UFS_REG_CRYPTOCAP) {
+            ccap = UkeUfsRegRead(Ext, UFS_REG_CCAP);
+            count = ccap & 0xFFu;
+            if (count > 16u) {
+                count = 16u;
+            }
+            if (UFS_REG_CRYPTOCAP + count * 4u > Ext->MmioLength) {
+                count = 0u;
+            }
+            for (ULONG i = 0u; i < count; ++i) {
+                entries[i] = UkeUfsRegRead(Ext, UFS_REG_CRYPTOCAP + i * 4u);
+            }
+        }
+        if (!UkeUfsParseCryptoCap(Ext->Telemetry.Cap, ccap, (const uint32_t*)entries, count, &Ext->CryptoCap)) {
+            Ext->CryptoCap.NumSlots = 0u;
+        }
+        if (Ext->Crypto.Generation == 0u) {
+            UkeUfsCryptoInit(&Ext->Crypto, Ext->CryptoCap.NumSlots);
+        } else {
+            UkeUfsCryptoRevokeAll(&Ext->Crypto);
+            Ext->Crypto.NumSlots = Ext->CryptoCap.NumSlots;
+        }
+    }
+
     if (!UkeUfsStopController(Ext)) {
         Ext->Telemetry.Reserved = 1001u;
         UkeUfsSaveTelemetry(Ext, AtPassive);

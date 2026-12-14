@@ -10,7 +10,7 @@ OBJECTS := $(patsubst src/%.c,out/arm64/%.obj,$(SOURCES))
 test: out/host-test
 	./out/host-test
 
-out/host-test: tests/uke_ufs_host_test.c src/uke_ufs_codec.c $(HEADERS)
+out/host-test: tests/uke_ufs_host_test.c src/uke_ufs_codec.c src/uke_ufs_crypto.c $(HEADERS)
 	mkdir -p out
 	$(CC) -std=c11 -Wall -Wextra -Werror $(filter %.c,$^) -o $@
 
