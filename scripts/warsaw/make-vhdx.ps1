@@ -83,6 +83,8 @@ try {
             reg add $k /v ImagePath /t REG_EXPAND_SZ /d 'System32\drivers\f2fsvd.sys' /f | Out-Null
             reg add $k /v DisplayName /t REG_SZ /d 'f2fs VHDX boot disk' /f | Out-Null
             reg add $k /v VhdxPath /t REG_SZ /d $VhdxPath /f | Out-Null
+            # only the winufs userdata disk: the raw UFS LUN shows the same userdata but never takes writes
+            reg add $k /v WinufsOnly /t REG_DWORD /d 1 /f | Out-Null
             'f2fsvd service added'
         }
         # the system volume as X: (mount manager: "DMIO:ID:" + GPT partition GUID)

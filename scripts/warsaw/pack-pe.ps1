@@ -52,6 +52,30 @@ try {
             reg unload HKLM\WinufsPe | Out-Null
         }
     }
+    if (Test-Path "$pkgDir\f2fsvd.sys") {
+        # the VHDX as a boot-start virtual disk (as make-vhdx.ps1); its path in f2fsvd.path, else /vhdx/pe.vhdx
+        $vhdxPath = if (Test-Path "$pkgDir\f2fsvd.path") { (Get-Content "$pkgDir\f2fsvd.path" -Raw).Trim() } else { '/vhdx/pe.vhdx' }
+        & $tool sign /fd certHash /s My /n $Cert "$pkgDir\f2fsvd.sys" | Select-Object -Last 1
+        if ($LASTEXITCODE) { throw 'sign f2fsvd' }
+        Copy-Item "$pkgDir\f2fsvd.sys" "$m\Windows\System32\drivers\f2fsvd.sys" -Force
+        reg load HKLM\WinufsPe "$m\Windows\System32\config\SYSTEM" | Out-Null
+        try {
+            $k = 'HKLM\WinufsPe\ControlSet001\Services\f2fsvd'
+            reg add $k /v Type /t REG_DWORD /d 1 /f | Out-Null
+            reg add $k /v Start /t REG_DWORD /d 0 /f | Out-Null
+            reg add $k /v ErrorControl /t REG_DWORD /d 1 /f | Out-Null
+            reg add $k /v Group /t REG_SZ /d 'SCSI Class' /f | Out-Null
+            reg add $k /v ImagePath /t REG_EXPAND_SZ /d 'System32\drivers\f2fsvd.sys' /f | Out-Null
+            reg add $k /v DisplayName /t REG_SZ /d 'f2fs VHDX boot disk' /f | Out-Null
+            reg add $k /v VhdxPath /t REG_SZ /d $vhdxPath /f | Out-Null
+            # only the winufs userdata disk: the raw UFS LUN shows the same userdata but never takes writes
+            reg add $k /v WinufsOnly /t REG_DWORD /d 1 /f | Out-Null
+            "f2fsvd service added: $vhdxPath"
+        } finally {
+            [gc]::Collect()
+            reg unload HKLM\WinufsPe | Out-Null
+        }
+    }
     if ($Overlay) {
         robocopy (Join-Path $pwd $Overlay) $m /E /NFL /NDL /NJH /NP | Select-Object -Last 3
         if ($LASTEXITCODE -ge 8) { throw 'overlay' }
