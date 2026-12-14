@@ -1,4 +1,4 @@
-# Warsaw：讓 Windows 原地寫 /data/vhdx/pe.vhdx（已實施，待上機驗證）
+# Warsaw：讓 Windows 原地寫 /data/vhdx/pe.vhdx（已實施，scratch 已驗證）
 
 現狀（第 78 輪）：AuxOS 交接後 NT 內核起來，藍屏 UNMOUNTABLE_BOOT_VOLUME。原因是 winufs 的 userdata
 虛擬盤寫保護（MODE SENSE WP，WRITE 一律 DATA PROTECT），NTFS 無法以讀寫方式掛載系統卷。
@@ -73,6 +73,19 @@
   VPD 0xC2：範圍、接受/拒絕計數、第一筆被拒 LBA。
 - f2fsvd：後端是 winufs userdata 盤時，讀 VPD 0xC2，VHDX 每個已分配塊都必須落在某段內才可寫，否則 WP。
   其他磁盤（如 VM 的 virtio 盤）行爲不變。總塊數不比對：白名單可能是多個 VHDX 的聯集。
+
+## 上機結果（第 82–84 輪，scratch.vhdx 64 MiB、28 extent）
+
+- 第 82 輪：f2fsvd 先找到真實 UFS LUN 0（它的普通讀也被 winufs 解密，看得到同一份 userdata），把它當普通盤
+  留可寫，寫入全被 winufs 唯讀閘擋下（0xC2 計數 0，沒到虛擬 LUN）。修正：f2fsvd 服務值 `WinufsOnly=1`
+  只接受 winufs 虛擬盤（winf2fs 910a8e9），pack-pe / make-vhdx 都設上。
+- 第 83 輪：f2fsvd 判定 16384 塊全在 2447 段內，可寫。WinPE 寫 56 MiB 圖樣、flush、回讀一致；回 Android
+  fsck.f2fs 無錯，按 BAT 抽出虛擬盤 4–60 MiB 與本地圖樣 `cmp` 逐字節相同。
+- 第 84 輪：`vhdxw guard` 對範圍前一塊、跨範圍尾、GPT 區寫入（先讀再原樣寫回），winufs 全部 DATA PROTECT，
+  refused 1→4、accepted 0；圖樣跨開機仍一致。
+- 測試注意：userdata 的 f2fs 卷掛著時，Windows 對該卷扇區的 pass-through 寫直接 ACCESS_DENIED（不到 miniport），
+  要先 `fsutil volume dismount D:`；`\\.\Scsi0:` 適配器 pass-through 對已認領 LUN 回 INVALID_FUNCTION。
+  PE 的 sshd 不能傳檔，工具要打進映像。
 
 ## 不做的事
 
