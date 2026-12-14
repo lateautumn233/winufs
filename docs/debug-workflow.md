@@ -10,6 +10,7 @@
 |---|---|
 | 手機 | ADB 序號 `PHONE-SERIAL`（`SERIAL` 可改） |
 | Windows 偵錯主機 | `user@debug-host`（`WINUFS_HOST` 可改），工作目錄 `D:\winufs\remote\pe46`，KD 在 `D:\winufs\kd`，映像在 `F:\Warsaw45` |
+| adb 授權 | AuxOS initramfs 的 `etc/adb/adb_keys` 要同時有開發機和偵錯主機的公鑰（`~/.config/winufs/adb_keys`，兩行；開發機 `adbkey.pub` 結尾沒有換行，直接 cat 會拼成一行）。重建只換 initramfs：見 `scripts/build-warsaw-p0.sh` 末尾的 adb.cpio 步驟 |
 | 偵錯主機密碼 | `WINUFS_HOST_PASS` 或 `~/.config/winufs/host.pass`（權限 600，不進倉庫） |
 | AuxiliaryOS 核心 | `out/warsaw-worktree/build-p0/test58.kern`（含金鑰交接頁）與同目錄 `initramfs.cpio`，由 `scripts/build-warsaw-p0.sh ~/.android/adbkey.pub` 產生 `kernel.kern` 後複製改名 |
 | WinPE 基底 | 偵錯主機 `pe46\boot.wim`（停用 storufs、含 pe-sshd）、`D:\winufs\kd\kd34.img`（ESP 結構）、`pe46\bcd53`（KDNET + testsigning） |
@@ -63,6 +64,10 @@ scripts/warsaw/round.sh N pe IP "echo list disk | diskpart"
 金鑰交接狀態：`Parameters\Device` 下的 `UkeUfsKeyHandoff`（`src/uke_ufs_cryptoinit.c` 的 `UKE_UFS_KEY_HANDOFF_STATUS`，16 個 ULONG：解析結果、金鑰數、role 位圖、LUN、userdata 起點與長度（4 KiB 塊）、ICE 啟用、CGE、綁定、裝載結果、KmStatus、HWKM 版本），不含金鑰字節。
 
 winufs 遙測：`Parameters\Device` 下的 `UkeUfsTelemetry`（32 個 ULONG，結構見 `src/uke_ufs.h`）與選用的 `UkeUfsCryptoProbe`（`src/uke_ufs_cryptoinit.c`）。
+
+長步驟（pack、kexec+boot）放後台跑、輸出寫 `/tmp/roundN.log`，每次查看不超過 1–2 分鐘，不要一個命令阻塞十幾分鐘。
+
+診斷：`scsiq.exe \\.\Scsi0: diag` 讀 winufs 的 UKEDIAG0（交接結果、ICE、綁定、裝載、虛擬 LUN 是否啟用與總塊數、REPORT LUNS 與虛擬 LUN 請求計數、最後的 opcode）；`scsiq.exe \\.\PhysicalDrive0 a00000000000000004000000 1024` 發 REPORT LUNS。KD 需要時在初始斷點先下 `bu`（winufs 要帶 PDB）。
 
 ## 注意
 
