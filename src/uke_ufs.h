@@ -135,6 +135,10 @@ typedef struct _UKE_UFS_EXTENSION {
     /* userdata as a read-only disk with a synthesized GPT on LUN 7 (uke_ufs_vlun.h), once the key is loaded */
     UKE_VLUN             Vlun;
     ULONG                VlunDiag[6];    /* UKEDIAG0 counters */
+    /* handoff v2: blocks of the VHDX files AuxiliaryOS checked, writable through the virtual LUN only */
+    UKE_WRITE_LIST       Writable;
+    LONG                 WritableResult; /* UKE_HANDOFF_* of the copy and check, 1 = none handed over */
+    UKE_VLUN_WRITE_STATS WriteStats;
     /* DE (and CE) keys of the handoff: ICE slot 1 + i, software secrets for the f2fs driver's name keys */
     ULONG                FbeCount;
     UKE_VLUN_FBE_KEY     FbeKeys[UKE_VLUN_MAX_FBE];

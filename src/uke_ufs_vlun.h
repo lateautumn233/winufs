@@ -18,6 +18,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "uke_ufs_handoff.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +58,8 @@ int UkeVlunMap(const UKE_VLUN* v, uint64_t vlba, uint32_t blocks, uint64_t* real
 
 /* READ(16) CDB for the real LUN */
 void UkeVlunReadCdb(uint64_t lba, uint32_t blocks, uint8_t cdb[16]);
+/* WRITE(16) CDB for the real LUN, FUA kept */
+void UkeVlunWriteCdb(uint64_t lba, uint32_t blocks, int fua, uint8_t cdb[16]);
 
 /*
  * Emulated responses: write up to alloc bytes into out and return the byte count, or -1 for an unsupported
@@ -65,7 +68,8 @@ void UkeVlunReadCdb(uint64_t lba, uint32_t blocks, uint8_t cdb[16]);
 int UkeVlunInquiry(const UKE_VLUN* v, const uint8_t* cdb, uint8_t* out, uint32_t alloc);
 int UkeVlunReadCapacity10(const UKE_VLUN* v, uint8_t* out, uint32_t alloc);
 int UkeVlunReadCapacity16(const UKE_VLUN* v, uint8_t* out, uint32_t alloc);
-int UkeVlunModeSense(const uint8_t* cdb, uint8_t* out, uint32_t alloc);   /* header only, WP set */
+/* header only; WP unless writable (a checked list of writable ranges was handed over) */
+int UkeVlunModeSense(const uint8_t* cdb, int writable, uint8_t* out, uint32_t alloc);
 
 /*
  * REPORT LUNS from the device (data of len valid bytes in a buffer of alloc bytes): append the virtual LUN
@@ -101,6 +105,36 @@ typedef struct _UKE_VLUN_FBE_KEY {
 } UKE_VLUN_FBE_KEY;
 
 int UkeVlunKeysPage(const UKE_VLUN_FBE_KEY* keys, uint32_t count, uint8_t* out, uint32_t alloc);
+
+/*
+ * Writes through the virtual LUN (handoff v2): only WRITE(10) / WRITE(16) entirely inside one writable range,
+ * rewritten to WRITE(16) on the real LUN; the crypto layer checks the range again. INQUIRY EVPD page 0xC2
+ * shows the list, so the VHDX driver can compare it with its own map of the file before it writes:
+ *   0      0x00, 0xC2, page length (BE16)
+ *   4      ranges (BE32)
+ *   8      writes accepted (BE32)   12  writes refused (BE32)
+ *   16     first refused virtual LBA (BE64, all ones: none)
+ *   24     virtual LBA of partition block 0 (BE64, UKE_VLUN_PART_START)
+ *   32 + 8*i   range i: first partition block (BE32), blocks (BE32)
+ */
+#define UKE_VLUN_VPD_WRITABLE 0xC2u
+#define UKE_VLUN_WRITABLE_HEADER 32u
+
+typedef struct _UKE_VLUN_WRITE_STATS {
+    uint32_t Accepted;
+    uint32_t Refused;
+    uint64_t FirstRefused;      /* UINT64_MAX until a write is refused */
+} UKE_VLUN_WRITE_STATS;
+
+int UkeVlunWritablePage(const UKE_WRITE_LIST* list, const UKE_VLUN_WRITE_STATS* stats, uint8_t* out,
+                        uint32_t alloc);
+
+/*
+ * A write command on the virtual LUN: 1 with *realLba when it may go to the real LUN (WRITE(10/16) of
+ * exactly transferBytes, inside userdata and one range of list), 0 to refuse with DATA PROTECT.
+ */
+int UkeVlunCheckWrite(const UKE_VLUN* v, const UKE_WRITE_LIST* list, const uint8_t* cdb, uint8_t cdbLen,
+                      uint32_t transferBytes, uint64_t* realLba, uint32_t* blocks);
 
 typedef struct _UKE_VLUN_FBE_READ {
     uint8_t  KeyIndex;

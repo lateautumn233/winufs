@@ -140,12 +140,14 @@ void UkeUfsCryptoReset(UKE_UFS_CRYPTO_TABLE* table) {
 
 void UkeUfsCryptoRevokeAll(UKE_UFS_CRYPTO_TABLE* table) {
     uint32_t generation = table->Generation + 1u, slots = table->NumSlots;
+    const UKE_WRITE_LIST* writable = table->Writable;
     if ((generation << 8) >> 8 != generation || !generation) {
         generation = 1u;     /* wrapped: stale handles of generation 1 are long gone */
     }
     crypto_zero(table, sizeof(*table));
     table->Generation = generation;
     table->NumSlots = slots;
+    table->Writable = writable;
 }
 
 int UkeUfsCryptoFindFbe(const UKE_UFS_CRYPTO_TABLE* table, const uint8_t keyId[16], uint32_t* handle) {
@@ -211,7 +213,8 @@ int UkeUfsCryptoMetadataFor(const UKE_UFS_CRYPTO_TABLE* table, uint8_t lun, uint
     if (!inside(k, lun, lba, blocks)) {
         return UKE_UFS_CRYPTO_ERANGE;               /* straddles its edge */
     }
-    if (isWrite) {
+    /* a write only inside one checked range of the VHDX files (second check after the virtual LUN) */
+    if (isWrite && !UkeWriteListContains(table->Writable, lba - k->StartLba, blocks)) {
         return UKE_UFS_CRYPTO_EINVAL;
     }
     if (!k->Programmed) {

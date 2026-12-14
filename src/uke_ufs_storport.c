@@ -714,14 +714,28 @@ static VOID UkeUfsVlunComplete(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _In_
     StorPortNotification(RequestComplete, Ext, Req);
 }
 
+/* A write the virtual LUN refuses: counted, the first LBA kept for VPD page 0xC2 */
+static VOID UkeUfsVlunRefuseWrite(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _In_ const UCHAR* Cdb,
+                                  _In_ UCHAR CdbLen) {
+    uint64_t lba = 0u;
+    uint32_t blocks = 0u;
+    Ext->WriteStats.Refused++;
+    if (Ext->WriteStats.FirstRefused == ~0ull) {
+        Ext->WriteStats.FirstRefused = UkeUfsCdbRwRange(Cdb, CdbLen, &lba, &blocks) ? lba : ~0ull - 1u;
+    }
+    UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                            SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);
+}
+
 /*
  * Requests on the virtual LUN: TRUE when completed here, FALSE with *Cdb / *CdbLen / *Lun rewritten to a
- * READ(16) on the real LUN for blocks inside userdata (the metadata key then applies as for LUN 0).
+ * READ(16) on the real LUN for blocks inside userdata (the metadata key then applies as for LUN 0), or to a
+ * WRITE(16) / SYNCHRONIZE CACHE(10) with *VlunWrite set for a write inside the handed-over writable ranges.
  */
 static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Inout_ const UCHAR** Cdb,
                                _Inout_ UCHAR* CdbLen, _Inout_ UCHAR* Lun, _In_ ULONG XferLen,
                                _Out_writes_(16) UCHAR* Rewritten, _Out_ int* FbeCrypt, _Out_ uint8_t* FbeCci,
-                               _Out_ uint64_t* FbeDun) {
+                               _Out_ uint64_t* FbeDun, _Out_ BOOLEAN* VlunWrite) {
     const UCHAR* cdb = *Cdb;
     PUCHAR buf = (XferLen != 0u) ? (PUCHAR)UkeUfsRequestBuffer(Ext, Req) : NULL;
     uint64_t lba = 0u, real = 0u;
@@ -729,6 +743,7 @@ static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Ino
     int kind;
 
     *FbeCrypt = 0;
+    *VlunWrite = FALSE;
     Ext->VlunDiag[3]++;
     Ext->VlunDiag[5] = cdb[0];
     if (XferLen != 0u && buf == NULL) {
@@ -737,11 +752,50 @@ static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Ino
         StorPortNotification(RequestComplete, Ext, Req);
         return TRUE;
     }
+    if (cdb[0] == 0x35u || cdb[0] == 0x91u) {
+        /* SYNCHRONIZE CACHE counts as a write command: without writable ranges nothing was written here */
+        if (Ext->Crypto.Writable == NULL || XferLen != 0u) {
+            UkeUfsVlunComplete(Ext, Req, 0);
+            return TRUE;
+        }
+        /* written blocks must reach the medium when NTFS flushes: the whole real LUN's cache */
+        for (ULONG i = 0u; i < 16u; ++i) {
+            Rewritten[i] = 0u;
+        }
+        Rewritten[0] = 0x35u;
+        *Cdb = Rewritten;
+        *CdbLen = 10u;
+        *Lun = Ext->Vlun.RealLun;
+        *VlunWrite = TRUE;
+        return FALSE;
+    }
     kind = UkeUfsCdbRwRange(cdb, *CdbLen, &lba, &blocks);
     if (kind == 2 || UkeUfsIsWriteCommand(cdb[0]) || cdb[0] == 0x42u) {
-        UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
-                                SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);
-        return TRUE;
+        /* WRITE(10/16) inside one writable range only; UNMAP, WRITE SAME, FORMAT, ... never */
+        uint8_t cci = 0u;
+        uint64_t dun = 0u;
+        if (Ext->Crypto.Writable == NULL || (SrbGetSrbFlags(Req) & SRB_FLAGS_DATA_OUT) == 0u ||
+            !UkeVlunCheckWrite(&Ext->Vlun, Ext->Crypto.Writable, cdb, *CdbLen, XferLen, &real, &blocks)) {
+            UkeUfsVlunRefuseWrite(Ext, Req, cdb, *CdbLen);
+            return TRUE;
+        }
+        kind = UkeUfsCryptoMetadataFor(&Ext->Crypto, Ext->Vlun.RealLun, real, blocks, 1, &cci, &dun);
+        if (kind == UKE_UFS_CRYPTO_ENOTREADY) {
+            UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                    SCSI_SENSE_NOT_READY, 0x04u, 0x01u);   /* key not loaded yet */
+            return TRUE;
+        }
+        if (kind != 1) {
+            UkeUfsVlunRefuseWrite(Ext, Req, cdb, *CdbLen);
+            return TRUE;
+        }
+        UkeVlunWriteCdb(real, blocks, (cdb[1] & 0x08u) != 0u, Rewritten);   /* FUA: bit 3 of both */
+        Ext->WriteStats.Accepted++;
+        *Cdb = Rewritten;
+        *CdbLen = 16u;
+        *Lun = Ext->Vlun.RealLun;
+        *VlunWrite = TRUE;
+        return FALSE;
     }
     if (kind == 1) {
         int m = ((uint64_t)blocks * UKE_VLUN_BLOCK != XferLen) ? UKE_VLUN_EINVAL :
@@ -773,12 +827,14 @@ static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Ino
         return TRUE;
     }
     switch (cdb[0]) {
-    case 0x00u: case 0x1Bu: case 0x35u: case 0x91u: case 0x1Eu:   /* TUR, START STOP, SYNC CACHE, PREVENT */
+    case 0x00u: case 0x1Bu: case 0x1Eu:   /* TUR, START STOP, PREVENT */
         UkeUfsVlunComplete(Ext, Req, 0);
         break;
     case 0x12u:
         UkeUfsVlunComplete(Ext, Req, ((cdb[1] & 1u) && cdb[2] == UKE_VLUN_VPD_KEYS) ?
                                          UkeVlunKeysPage(Ext->FbeKeys, Ext->FbeCount, buf, XferLen) :
+                                     ((cdb[1] & 1u) && cdb[2] == UKE_VLUN_VPD_WRITABLE) ?
+                                         UkeVlunWritablePage(Ext->Crypto.Writable, &Ext->WriteStats, buf, XferLen) :
                                          UkeVlunInquiry(&Ext->Vlun, cdb, buf, XferLen));
         break;
     case UKE_VLUN_OP_FBE_READ: {
@@ -817,7 +873,7 @@ static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Ino
         UkeUfsVlunComplete(Ext, Req, (cdb[1] & 0x1Fu) == 0x10u ? UkeVlunReadCapacity16(&Ext->Vlun, buf, XferLen) : -1);
         break;
     case 0x1Au: case 0x5Au:
-        UkeUfsVlunComplete(Ext, Req, UkeVlunModeSense(cdb, buf, XferLen));
+        UkeUfsVlunComplete(Ext, Req, UkeVlunModeSense(cdb, Ext->Crypto.Writable != NULL, buf, XferLen));
         break;
     default:
         UkeUfsVlunComplete(Ext, Req, -1);
@@ -849,6 +905,7 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     UCHAR cdbLen;
     UCHAR vlunCdb[16];
     int fbeCrypt = 0;
+    BOOLEAN vlunWrite = FALSE;
     uint8_t fbeCci = 0u;
     uint64_t fbeDun = 0u;
 
@@ -1159,7 +1216,8 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     }
 
     if (ext->Vlun.Enabled && lun == ext->Vlun.Lun && ext->DumpMode == 0u &&
-        UkeUfsVlunStart(ext, req, &cdb, &cdbLen, &lun, xferLen, vlunCdb, &fbeCrypt, &fbeCci, &fbeDun)) {
+        UkeUfsVlunStart(ext, req, &cdb, &cdbLen, &lun, xferLen, vlunCdb, &fbeCrypt, &fbeCci, &fbeDun,
+                        &vlunWrite)) {
         return TRUE;
     }
 
@@ -1169,10 +1227,17 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
             StorPortNotification(RequestComplete, ext, req);
             return TRUE;
         }
-        if (!UkeUfsCanWriteLun(ext, lun)) {
+        if (!vlunWrite && !UkeUfsCanWriteLun(ext, lun)) {
             SrbSetScsiStatus(req, SCSISTAT_GOOD);
             SrbSetSrbStatus(req, SRB_STATUS_SUCCESS);
             StorPortNotification(RequestComplete, ext, req);
+            return TRUE;
+        }
+    } else if (vlunWrite) {
+        /* a virtual LUN write checked against the ranges: WRITE(16) of exactly its blocks, data out */
+        if (cdb[0] != 0x8Au || !UkeUfsValidateWriteTransfer(cdb, cdbLen, xferLen, dd)) {
+            UkeUfsCompleteWithSense(ext, req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                    SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);
             return TRUE;
         }
     } else if (cdb[0] != 0x42u &&
@@ -1199,7 +1264,9 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
         cryptCci = fbeCci;
         cryptDun = fbeDun;
     }
-    if (crypt < 0 || (crypt > 0 && dd != UFS_TRD_DD_READ)) {
+    /* never plaintext into userdata: a virtual LUN write must get the metadata key too */
+    if (crypt < 0 || (crypt > 0 && dd != (vlunWrite ? UFS_TRD_DD_WRITE : UFS_TRD_DD_READ)) ||
+        (vlunWrite && cdb[0] == 0x8Au && (crypt != 1 || fbeCrypt))) {
         UkeUfsCompleteWithSense(ext, req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
                                 SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);
         return TRUE;

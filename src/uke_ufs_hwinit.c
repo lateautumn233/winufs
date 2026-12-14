@@ -682,6 +682,7 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
             UkeUfsCryptoRevokeAll(&Ext->Crypto);
             Ext->Crypto.NumSlots = Ext->CryptoCap.NumSlots;
         }
+        Ext->Crypto.Writable = Ext->Writable.Count != 0u ? &Ext->Writable : NULL;
     }
 
     if (!UkeUfsStopController(Ext)) {

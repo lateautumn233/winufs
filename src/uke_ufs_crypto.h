@@ -14,6 +14,7 @@
 #pragma once
 
 #include "uke_ufs_hw.h"
+#include "uke_ufs_handoff.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,6 +66,9 @@ typedef struct _UKE_UFS_CRYPTO_TABLE {
     uint32_t Generation;    /* part of every handle; bumped by UkeUfsCryptoRevokeAll */
     uint32_t NumSlots;
     UKE_UFS_KEYSLOT Keys[UKE_UFS_CRYPTO_MAX_KEYS];
+    /* the checked writable ranges of the metadata partition (handoff v2), NULL: no write ever; kept across
+       UkeUfsCryptoRevokeAll like NumSlots */
+    const UKE_WRITE_LIST* Writable;
 } UKE_UFS_CRYPTO_TABLE;
 
 /* Results of the checks below */
@@ -104,7 +108,7 @@ int UkeUfsCryptoCheckFbeRead(const UKE_UFS_CRYPTO_TABLE* table, uint32_t handle,
 /*
  * Ordinary request: 1 with the metadata slot and DUN when [lba, lba + blocks) lies inside the bound metadata
  * partition, 0 when it does not touch it (plain request), or an error: a request straddling the partition
- * edge, a write into it, or the key not programmed.
+ * edge, a write into it outside table->Writable, or the key not programmed.
  */
 int UkeUfsCryptoMetadataFor(const UKE_UFS_CRYPTO_TABLE* table, uint8_t lun, uint64_t lba, uint32_t blocks,
                             int isWrite, uint8_t* cci, uint64_t* dun);

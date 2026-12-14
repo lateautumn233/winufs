@@ -108,12 +108,15 @@ VOID UkeUfsCryptoProbe(_In_ PUKE_UFS_EXTENSION Ext) {
 }
 
 /*
- * FindAdapter: the AuxiliaryOS key handoff page is the 4 KiB memory resource after the register span. Copy
- * it, clear it whatever it held, and unmap it. Off with the registry DWORD KeyHandoff = 0 (the page is still
- * cleared).
+ * FindAdapter: the AuxiliaryOS key handoff page is the 4 KiB memory resource after the register span (64 KiB
+ * from version 2, with the writable ranges after the page). Copy it, clear it whatever it held, and unmap it.
+ * Off with the registry DWORD KeyHandoff = 0 (the region is still cleared).
  */
 VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_INFORMATION ConfigInfo) {
     Ext->HandoffResult = 1;
+    Ext->WritableResult = 1;
+    Ext->Writable.Count = 0u;
+    Ext->WriteStats.FirstRefused = ~0ull;
     Ext->IceEnableResult = 1;
     Ext->MetaProgramResult = 1;
     UkeHandoffWipe(&Ext->Handoff, sizeof(Ext->Handoff));
@@ -123,7 +126,8 @@ VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_
     for (ULONG i = 0u; i < ConfigInfo->NumberOfAccessRanges; ++i) {
         ACCESS_RANGE r = (*ConfigInfo->AccessRanges)[i];
         PUCHAR page;
-        if (!r.RangeInMemory || r.RangeLength != UKE_HANDOFF_PAGE || r.RangeStart.QuadPart == SM8750_UFS_BASE ||
+        if (!r.RangeInMemory || (r.RangeLength != UKE_HANDOFF_PAGE && r.RangeLength != UKE_HANDOFF_REGION) ||
+            r.RangeStart.QuadPart == SM8750_UFS_BASE ||
             (r.RangeStart.QuadPart & (UKE_HANDOFF_PAGE - 1)) != 0) {
             continue;
         }
@@ -136,18 +140,39 @@ VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_
         for (ULONG j = 0u; j < UKE_HANDOFF_PAGE / 4u; ++j) {
             Ext->HandoffCopy[j] = ((volatile ULONG*)page)[j];
         }
-        for (ULONG j = 0u; j < UKE_HANDOFF_PAGE / 4u; ++j) {
+        Ext->HandoffResult = UkeHandoffParse((const uint8_t*)Ext->HandoffCopy, UKE_HANDOFF_PAGE, &Ext->Handoff);
+        UkeHandoffWipe(Ext->HandoffCopy, sizeof(Ext->HandoffCopy));
+        /* the writable ranges: (start, count) little-endian 32-bit pairs, checked before they count */
+        if (Ext->HandoffResult == UKE_HANDOFF_OK && Ext->Handoff.WriteCount != 0u) {
+            if (r.RangeLength == UKE_HANDOFF_REGION &&
+                Ext->Handoff.WriteOffset + (uint64_t)Ext->Handoff.WriteCount * 8u <= r.RangeLength) {
+                volatile ULONG* w = (volatile ULONG*)(page + Ext->Handoff.WriteOffset);
+                for (ULONG j = 0u; j < Ext->Handoff.WriteCount; ++j) {
+                    Ext->Writable.Ranges[j].Start = w[2u * j];
+                    Ext->Writable.Ranges[j].Count = w[2u * j + 1u];
+                }
+                Ext->WritableResult = UkeWriteListCheck(Ext->Writable.Ranges, Ext->Handoff.WriteCount,
+                                                        Ext->Handoff.BlockCount);
+            } else {
+                Ext->WritableResult = UKE_HANDOFF_EINVAL;
+            }
+            if (Ext->WritableResult == UKE_HANDOFF_OK) {
+                Ext->Writable.Count = Ext->Handoff.WriteCount;
+            }
+        }
+        for (ULONG j = 0u; j < r.RangeLength / 4u; ++j) {
             ((volatile ULONG*)page)[j] = 0u;
         }
         UkeUfsMemBarrier();
-        Ext->HandoffResult = UkeHandoffParse((const uint8_t*)Ext->HandoffCopy, UKE_HANDOFF_PAGE, &Ext->Handoff);
-        UkeHandoffWipe(Ext->HandoffCopy, sizeof(Ext->HandoffCopy));
         StorPortFreeDeviceBase(Ext, page);
         if (Ext->HandoffResult == UKE_HANDOFF_OK &&
             (UkeUfsReadDwordParam(Ext, (PUCHAR)"KeyHandoff", 1u) == 0u ||
              UkeHandoffFind(&Ext->Handoff, UKE_HANDOFF_ROLE_METADATA) == NULL)) {
             UkeHandoffWipe(&Ext->Handoff, sizeof(Ext->Handoff));
             Ext->HandoffResult = UKE_HANDOFF_EMPTY;
+        }
+        if (Ext->HandoffResult != UKE_HANDOFF_OK) {
+            Ext->Writable.Count = 0u;
         }
         /*
          * The virtual userdata LUN exists from the start: StorPort sends REPORT LUNS once, before the passive
@@ -205,6 +230,8 @@ typedef struct _UKE_UFS_KEY_HANDOFF_STATUS {
     LONG  ProgramResult;
     ULONG KmStatus;
     ULONG HwkmIp;
+    LONG  WritableResult;   /* version 2 */
+    ULONG WritableRanges;
 } UKE_UFS_KEY_HANDOFF_STATUS;
 
 /*
@@ -282,7 +309,9 @@ VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassi
 
     UkeUfsMemZero(&st, sizeof(st));
     st.Magic = 0x534B4655u;
-    st.Version = 1u;
+    st.Version = 2u;
+    st.WritableResult = Ext->WritableResult;
+    st.WritableRanges = Ext->Writable.Count;
     st.HandoffResult = Ext->HandoffResult;
     st.Count = Ext->Handoff.Count;
     for (ULONG i = 0u; i < Ext->Handoff.Count && i < UKE_HANDOFF_ENTRIES; ++i) {

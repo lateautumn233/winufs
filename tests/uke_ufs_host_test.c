@@ -75,6 +75,29 @@ static void test_crypto(void) {
     CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1496u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_ERANGE);
     CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
     CHECK(UkeUfsCryptoMetadataFor(&t, 0u, UINT64_MAX - 2u, 8u, 0, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+    /* writes: only inside one writable range (partition blocks 100..149 and 200..203) */
+    {
+        static UKE_WRITE_LIST wl;
+        wl.Count = 2u;
+        wl.Ranges[0] = (UKE_WRITE_RANGE){100u, 50u};
+        wl.Ranges[1] = (UKE_WRITE_RANGE){200u, 4u};
+        t.Writable = &wl;
+        dun = 0u;
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1100u, 50u, 1, &cci, &dun) == 1 && cci == 0u && dun == 100u);
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1200u, 4u, 1, &cci, &dun) == 1 && dun == 200u);
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1099u, 2u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1149u, 2u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1140u, 64u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1000u, 8u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+        CHECK(UkeUfsCryptoMetadataFor(&t, 1u, 1100u, 8u, 1, &cci, &dun) == 0);   /* other LUN: not here */
+        UkeUfsCryptoRevokeAll(&t);
+        CHECK(t.Writable == &wl);           /* the list outlives the bindings */
+        CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_METADATA, 0u, 0u, 1000u, 500u, NULL, &meta) == UKE_UFS_CRYPTO_OK);
+        CHECK(UkeUfsCryptoMarkProgrammed(&t, meta) == UKE_UFS_CRYPTO_OK);
+        CHECK(UkeUfsCryptoBind(&t, UKE_UFS_KEY_FBE, 1u, 0u, 1000u, 500u, id1, &fbe) == UKE_UFS_CRYPTO_OK);
+        t.Writable = NULL;
+        CHECK(UkeUfsCryptoMetadataFor(&t, 0u, 1100u, 8u, 1, &cci, &dun) == UKE_UFS_CRYPTO_EINVAL);
+    }
 
     /* FBE: handle, purpose, range, write, DUN carry, programming */
     CHECK(UkeUfsCryptoCheckFbeRead(&t, fbe, 0u, 1100u, 4u, 0x500000010ull, 0, &cci) == UKE_UFS_CRYPTO_ENOTREADY);
@@ -462,7 +485,7 @@ static void test_handoff(void) {
 
     /* malformed headers: version, header size, counts, LUN, data unit, extent */
     struct { uint32_t off; uint64_t v; int wide; } bad[] = {
-        {4, 2u | UKE_HANDOFF_HEADER << 16, 0}, {4, 1u | 48u << 16, 0}, {8, 0u, 0}, {8, 9u, 0}, {12, 256u, 0},
+        {4, 3u | UKE_HANDOFF_HEADER << 16, 0}, {4, 1u | 48u << 16, 0}, {8, 0u, 0}, {8, 9u, 0}, {12, 256u, 0},
         {32, 512u, 0}, {16, 0u, 1}, {16, 7u, 1}, {24, 0u, 1}, {24, 12u, 1}, {16, UINT64_MAX - 7u, 1},
     };
     for (unsigned i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {
@@ -488,6 +511,66 @@ static void test_handoff(void) {
           UkeHandoffFind(&h, UKE_HANDOFF_ROLE_DE_SYSTEM) == NULL);
     UkeHandoffWipe(&h, sizeof(h));
     CHECK(!h.Valid && h.Keys[0].Wrapped[99] == 0u);
+
+    /* version 2: the writable ranges after the first page */
+    handoff_page(page, 3u);
+    put32(page + 4, UKE_HANDOFF_VERSION_WRITE | UKE_HANDOFF_HEADER << 16);
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_OK && h.WriteCount == 0u);
+    put32(page + 52, UKE_HANDOFF_PAGE);
+    put32(page + 56, 3u);
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_OK && h.Count == 3u &&
+          h.WriteOffset == UKE_HANDOFF_PAGE && h.WriteCount == 3u);
+    put32(page + 56, UKE_HANDOFF_WRITE_MAX);
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_OK);
+    {
+        uint32_t badw[][2] = {{UKE_HANDOFF_PAGE, UKE_HANDOFF_WRITE_MAX + 1u}, {UKE_HANDOFF_PAGE - 8u, 1u},
+                              {UKE_HANDOFF_PAGE + 4u, 1u}, {UKE_HANDOFF_REGION, 1u}, {UKE_HANDOFF_REGION + 8u, 1u},
+                              {UKE_HANDOFF_REGION - 8u, 2u}};
+        for (unsigned i = 0u; i < sizeof(badw) / sizeof(badw[0]); ++i) {
+            put32(page + 52, badw[i][0]);
+            put32(page + 56, badw[i][1]);
+            CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_EINVAL && !h.Valid && h.WriteCount == 0u);
+        }
+    }
+    /* a version 1 page never has writable ranges, whatever the reserved bytes hold */
+    put32(page + 4, UKE_HANDOFF_VERSION | UKE_HANDOFF_HEADER << 16);
+    put32(page + 52, UKE_HANDOFF_PAGE);
+    put32(page + 56, 3u);
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_OK && h.WriteCount == 0u);
+
+    /* range checks and lookups */
+    {
+        static UKE_WRITE_LIST l;
+        const UKE_WRITE_RANGE good[] = {{10u, 5u}, {15u, 1u}, {100u, 900u}};
+        const UKE_WRITE_RANGE unsorted[] = {{100u, 5u}, {10u, 5u}};
+        const UKE_WRITE_RANGE overlap[] = {{10u, 5u}, {14u, 5u}};
+        const UKE_WRITE_RANGE empty[] = {{10u, 0u}};
+        const UKE_WRITE_RANGE beyond[] = {{999u, 2u}};
+        const UKE_WRITE_RANGE wrap[] = {{0xFFFFFFF0u, 0x20u}};
+        CHECK(UkeWriteListCheck(good, 3u, 1000u) == UKE_HANDOFF_OK);
+        CHECK(UkeWriteListCheck(good, 3u, 999u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(unsorted, 2u, 1000u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(overlap, 2u, 1000u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(empty, 1u, 1000u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(beyond, 1u, 1000u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(wrap, 1u, 0x100000000ull) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(good, UKE_HANDOFF_WRITE_MAX + 1u, 1000u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(NULL, 0u, 1000u) == UKE_HANDOFF_EINVAL);
+        CHECK(UkeWriteListCheck(good, 0u, 1000u) == UKE_HANDOFF_OK);
+        CHECK(!UkeWriteListContains(&l, 10u, 1u));          /* empty list */
+        memcpy(l.Ranges, good, sizeof(good));
+        l.Count = 3u;
+        CHECK(UkeWriteListContains(&l, 10u, 5u) && UkeWriteListContains(&l, 14u, 1u) && UkeWriteListContains(&l, 15u, 1u));
+        CHECK(UkeWriteListContains(&l, 100u, 900u) && UkeWriteListContains(&l, 999u, 1u));
+        CHECK(!UkeWriteListContains(&l, 9u, 1u) && !UkeWriteListContains(&l, 9u, 2u));
+        CHECK(!UkeWriteListContains(&l, 14u, 2u));          /* across two adjacent ranges: refused */
+        CHECK(!UkeWriteListContains(&l, 16u, 1u) && !UkeWriteListContains(&l, 99u, 2u));
+        CHECK(!UkeWriteListContains(&l, 999u, 2u) && !UkeWriteListContains(&l, 1000u, 1u));
+        CHECK(!UkeWriteListContains(&l, 0u, 1u) && !UkeWriteListContains(&l, 12u, 0u));
+        CHECK(!UkeWriteListContains(&l, UINT64_MAX - 1u, 2u) && !UkeWriteListContains(NULL, 10u, 1u));
+        l.Count = UKE_HANDOFF_WRITE_MAX + 1u;
+        CHECK(!UkeWriteListContains(&l, 10u, 1u));
+    }
 }
 
 static uint64_t rd64(const uint8_t* p) {
@@ -575,9 +658,55 @@ static void test_vlun(void) {
     CHECK(UkeVlunReadCapacity10(&v, out, 64u) == 8 && out[2] == 0x04u && out[3] == 0xECu && out[6] == 0x10u);
     CHECK(UkeVlunReadCapacity16(&v, out, 64u) == 32 && out[6] == 0x04u && out[7] == 0xECu && out[10] == 0x10u);
     cdb[0] = 0x1Au;
-    CHECK(UkeVlunModeSense(cdb, out, 64u) == 4 && out[0] == 3u && out[2] == 0x80u);
+    CHECK(UkeVlunModeSense(cdb, 0, out, 64u) == 4 && out[0] == 3u && out[2] == 0x80u);
+    CHECK(UkeVlunModeSense(cdb, 1, out, 64u) == 4 && out[0] == 3u && out[2] == 0u);
     cdb[0] = 0x5Au;
-    CHECK(UkeVlunModeSense(cdb, out, 64u) == 8 && out[1] == 6u && out[3] == 0x80u);
+    CHECK(UkeVlunModeSense(cdb, 0, out, 64u) == 8 && out[1] == 6u && out[3] == 0x80u);
+    CHECK(UkeVlunModeSense(cdb, 1, out, 64u) == 8 && out[1] == 6u && out[3] == 0u);
+
+    /* writes: WRITE(10/16) inside userdata and one range only */
+    {
+        static UKE_WRITE_LIST wl;
+        static uint8_t page[UKE_VLUN_WRITABLE_HEADER + 16u];
+        UKE_VLUN_WRITE_STATS st = {3u, 2u, 77u};
+        uint8_t w[16];
+        uint32_t nb = 0u;
+        wl.Count = 2u;
+        wl.Ranges[0] = (UKE_WRITE_RANGE){10u, 20u};
+        wl.Ranges[1] = (UKE_WRITE_RANGE){500u, 500u};
+        memset(w, 0, sizeof(w));
+        w[0] = 0x2Au; w[5] = (uint8_t)(256u + 10u); w[4] = (uint8_t)((256u + 10u) >> 8); w[8] = 20u;
+        real = 0u;
+        CHECK(UkeVlunCheckWrite(&v, &wl, w, 10u, 20u * 4096u, &real, &nb) == 1 && real == 3518464u + 10u && nb == 20u);
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 10u, 19u * 4096u, &real, &nb));   /* transfer does not match */
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 9u, 20u * 4096u, &real, &nb));    /* short CDB */
+        CHECK(!UkeVlunCheckWrite(&v, NULL, w, 10u, 20u * 4096u, &real, &nb));
+        w[8] = 21u;
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 10u, 21u * 4096u, &real, &nb));   /* one block past the range */
+        w[8] = 0u;
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 10u, 0u, &real, &nb));
+        memset(w, 0, sizeof(w));
+        w[0] = 0x8Au; w[1] = 0x08u; w[8] = (uint8_t)((256u + 500u) >> 8); w[9] = (uint8_t)(256u + 500u); w[13] = 200u;
+        CHECK(UkeVlunCheckWrite(&v, &wl, w, 16u, 200u * 4096u, &real, &nb) == 1 && real == 3518464u + 500u);
+        w[9] = (uint8_t)(256u + 499u);
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 16u, 200u * 4096u, &real, &nb));  /* one block before */
+        w[8] = 0u; w[9] = 2u;
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 16u, 200u * 4096u, &real, &nb));  /* the GPT */
+        w[0] = 0x93u;                                                          /* WRITE SAME(16) */
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 16u, 4096u, &real, &nb));
+        w[0] = 0xAAu;                                                          /* WRITE(12): not used */
+        CHECK(!UkeVlunCheckWrite(&v, &wl, w, 16u, 4096u, &real, &nb));
+        UkeVlunWriteCdb(0x123456789ull, 8u, 1, w);
+        CHECK(w[0] == 0x8Au && w[1] == 0x08u && w[5] == 0x01u && w[9] == 0x89u && w[13] == 8u);
+        UkeVlunWriteCdb(5u, 1u, 0, w);
+        CHECK(w[1] == 0u && w[9] == 5u);
+        CHECK(UkeVlunWritablePage(&wl, &st, page, sizeof(page)) == (int)sizeof(page));
+        CHECK(page[1] == 0xC2u && page[3] == UKE_VLUN_WRITABLE_HEADER + 16u - 4u && page[7] == 2u &&
+              page[11] == 3u && page[15] == 2u && page[23] == 77u && page[30] == 1u && page[31] == 0u);
+        CHECK(page[35] == 10u && page[39] == 20u && page[42] == 0x01u && page[43] == 0xF4u && page[47] == 0xF4u);
+        CHECK(UkeVlunWritablePage(&wl, &st, page, 36u) == 32);                 /* whole ranges only */
+        CHECK(UkeVlunWritablePage(NULL, NULL, page, sizeof(page)) == 32 && page[7] == 0u && page[16] == 0xFFu);
+    }
 
     /* REPORT LUNS from a device with LUN 0..5 and a W-LUN */
     {

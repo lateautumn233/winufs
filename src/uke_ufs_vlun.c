@@ -148,6 +148,14 @@ void UkeVlunReadCdb(uint64_t lba, uint32_t blocks, uint8_t cdb[16]) {
     be32(cdb + 10, blocks);
 }
 
+void UkeVlunWriteCdb(uint64_t lba, uint32_t blocks, int fua, uint8_t cdb[16]) {
+    zero(cdb, 16u);
+    cdb[0] = 0x8Au;
+    cdb[1] = fua ? 0x08u : 0u;
+    be64(cdb + 2, lba);
+    be32(cdb + 10, blocks);
+}
+
 static int put(uint8_t* out, uint32_t alloc, const uint8_t* data, uint32_t n) {
     uint32_t c = n < alloc ? n : alloc;
     copy(out, data, c);
@@ -213,17 +221,69 @@ int UkeVlunReadCapacity16(const UKE_VLUN* v, uint8_t* out, uint32_t alloc) {
     return put(out, alloc, d, 32u);
 }
 
-int UkeVlunModeSense(const uint8_t* cdb, uint8_t* out, uint32_t alloc) {
+int UkeVlunModeSense(const uint8_t* cdb, int writable, uint8_t* out, uint32_t alloc) {
     uint8_t d[8];
     zero(d, sizeof(d));
     if (cdb[0] == 0x1Au) {
         d[0] = 3u;
-        d[2] = 0x80u;
+        d[2] = writable ? 0u : 0x80u;
         return put(out, alloc, d, 4u);
     }
     d[1] = 6u;
-    d[3] = 0x80u;
+    d[3] = writable ? 0u : 0x80u;
     return put(out, alloc, d, 8u);
+}
+
+int UkeVlunWritablePage(const UKE_WRITE_LIST* list, const UKE_VLUN_WRITE_STATS* stats, uint8_t* out,
+                        uint32_t alloc) {
+    uint8_t d[UKE_VLUN_WRITABLE_HEADER];
+    uint32_t count = list && list->Count <= UKE_HANDOFF_WRITE_MAX ? list->Count : 0u, n;
+    uint64_t length = UKE_VLUN_WRITABLE_HEADER + (uint64_t)count * 8u;
+    if (length - 4u > 0xFFFFu) {
+        return -1;
+    }
+    zero(d, sizeof(d));
+    d[1] = UKE_VLUN_VPD_WRITABLE;
+    be16(d + 2, (uint32_t)(length - 4u));
+    be32(d + 4, count);
+    be32(d + 8, stats ? stats->Accepted : 0u);
+    be32(d + 12, stats ? stats->Refused : 0u);
+    be64(d + 16, stats ? stats->FirstRefused : ~0ull);
+    be64(d + 24, UKE_VLUN_PART_START);
+    n = put(out, alloc, d, sizeof(d));
+    for (uint32_t i = 0u; i < count && n + 8u <= alloc; ++i, n += 8u) {
+        be32(out + n, list->Ranges[i].Start);
+        be32(out + n + 4u, list->Ranges[i].Count);
+    }
+    return (int)n;
+}
+
+int UkeVlunCheckWrite(const UKE_VLUN* v, const UKE_WRITE_LIST* list, const uint8_t* cdb, uint8_t cdbLen,
+                      uint32_t transferBytes, uint64_t* realLba, uint32_t* blocks) {
+    uint64_t lba, real = 0u;
+    uint32_t n;
+    if (!v || !v->Enabled || !cdb || !realLba || !blocks) {
+        return 0;
+    }
+    if (cdb[0] == 0x2Au && cdbLen >= 10u) {
+        lba = (uint64_t)cdb[2] << 24 | (uint64_t)cdb[3] << 16 | (uint64_t)cdb[4] << 8 | cdb[5];
+        n = (uint32_t)cdb[7] << 8 | cdb[8];
+    } else if (cdb[0] == 0x8Au && cdbLen >= 16u) {
+        lba = 0u;
+        for (uint32_t i = 2u; i < 10u; ++i) {
+            lba = lba << 8 | cdb[i];
+        }
+        n = (uint32_t)cdb[10] << 24 | (uint32_t)cdb[11] << 16 | (uint32_t)cdb[12] << 8 | cdb[13];
+    } else {
+        return 0;
+    }
+    if (!n || (uint64_t)n * UKE_VLUN_BLOCK != transferBytes || UkeVlunMap(v, lba, n, &real) != UKE_VLUN_MAPPED ||
+        !UkeWriteListContains(list, real - v->RealStart, n)) {
+        return 0;
+    }
+    *realLba = real;
+    *blocks = n;
+    return 1;
 }
 
 int UkeVlunPatchReportLuns(uint8_t lun, uint8_t* data, uint32_t len, uint32_t alloc) {

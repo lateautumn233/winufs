@@ -30,10 +30,23 @@ int UkeHandoffParse(const uint8_t* page, uint32_t length, UKE_HANDOFF* out) {
     if (le32(page) != UKE_HANDOFF_MAGIC) {
         return UKE_HANDOFF_EMPTY;
     }
+    uint32_t version = le32(page + 4) & 0xFFFFu, writeOffset = 0u, writeCount = 0u;
     count = le32(page + 8);
     start = le64(page + 16);
     sectors = le64(page + 24);
-    if ((le32(page + 4) & 0xFFFFu) != UKE_HANDOFF_VERSION || (le32(page + 4) >> 16) != UKE_HANDOFF_HEADER ||
+    if (version == UKE_HANDOFF_VERSION_WRITE) {
+        writeOffset = le32(page + 52);
+        writeCount = le32(page + 56);
+        /* the ranges themselves are copied and checked by the caller, which knows the region length */
+        if (writeCount != 0u && (writeOffset < UKE_HANDOFF_PAGE || writeOffset % 8u != 0u ||
+                                 writeOffset > UKE_HANDOFF_REGION ||
+                                 writeCount > (UKE_HANDOFF_REGION - writeOffset) / 8u)) {
+            return UKE_HANDOFF_EINVAL;
+        }
+    } else if (version != UKE_HANDOFF_VERSION) {
+        return UKE_HANDOFF_EINVAL;
+    }
+    if ((le32(page + 4) >> 16) != UKE_HANDOFF_HEADER ||
         count == 0u || count > UKE_HANDOFF_ENTRIES || le32(page + 12) > 0xFFu || le32(page + 32) != 4096u ||
         start == 0u || sectors == 0u || (start % 8u) != 0u || (sectors % 8u) != 0u || start > UINT64_MAX - sectors) {
         return UKE_HANDOFF_EINVAL;
@@ -46,6 +59,8 @@ int UkeHandoffParse(const uint8_t* page, uint32_t length, UKE_HANDOFF* out) {
     for (uint32_t i = 0u; i < 16u; ++i) {
         out->PartitionGuid[i] = page[36 + i];
     }
+    out->WriteOffset = writeOffset;
+    out->WriteCount = writeCount;
     for (uint32_t i = 0u; i < count; ++i) {
         const uint8_t* e = page + UKE_HANDOFF_HEADER + i * UKE_HANDOFF_ENTRY;
         UKE_HANDOFF_KEY* k = &out->Keys[i];
@@ -83,4 +98,43 @@ const UKE_HANDOFF_KEY* UkeHandoffFind(const UKE_HANDOFF* h, uint32_t role) {
         }
     }
     return 0;
+}
+
+int UkeWriteListCheck(const UKE_WRITE_RANGE* ranges, uint32_t count, uint64_t blocks) {
+    uint64_t end = 0u;
+    if (!ranges || count > UKE_HANDOFF_WRITE_MAX) {
+        return UKE_HANDOFF_EINVAL;
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint64_t start = ranges[i].Start, n = ranges[i].Count;
+        /* sorted and disjoint: each run starts at or after the end of the previous one */
+        if (n == 0u || start < end || start + n > blocks) {
+            return UKE_HANDOFF_EINVAL;
+        }
+        end = start + n;
+    }
+    return UKE_HANDOFF_OK;
+}
+
+int UkeWriteListContains(const UKE_WRITE_LIST* list, uint64_t block, uint32_t blocks) {
+    uint32_t lo = 0u, hi;
+    if (!list || !blocks || list->Count == 0u || list->Count > UKE_HANDOFF_WRITE_MAX) {
+        return 0;
+    }
+    /* the last range starting at or before block */
+    hi = list->Count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (list->Ranges[mid].Start <= block) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0u) {
+        return 0;
+    }
+    /* block >= Start here; no sum that could wrap */
+    return blocks <= list->Ranges[lo - 1u].Count &&
+           block - list->Ranges[lo - 1u].Start <= (uint64_t)(list->Ranges[lo - 1u].Count - blocks);
 }
