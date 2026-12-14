@@ -106,3 +106,142 @@ VOID UkeUfsCryptoProbe(_In_ PUKE_UFS_EXTENSION Ext) {
     }
     UkeUfsSaveCryptoProbe(Ext, &p);
 }
+
+/*
+ * FindAdapter: the AuxiliaryOS key handoff page is the 4 KiB memory resource after the register span. Copy
+ * it, clear it whatever it held, and unmap it. Off with the registry DWORD KeyHandoff = 0 (the page is still
+ * cleared).
+ */
+VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_INFORMATION ConfigInfo) {
+    Ext->HandoffResult = 1;
+    Ext->IceEnableResult = 1;
+    Ext->MetaProgramResult = 1;
+    UkeHandoffWipe(&Ext->Handoff, sizeof(Ext->Handoff));
+    if (Ext->DumpMode != 0u || ConfigInfo->AccessRanges == NULL) {
+        return;
+    }
+    for (ULONG i = 0u; i < ConfigInfo->NumberOfAccessRanges; ++i) {
+        ACCESS_RANGE r = (*ConfigInfo->AccessRanges)[i];
+        PUCHAR page;
+        if (!r.RangeInMemory || r.RangeLength != UKE_HANDOFF_PAGE || r.RangeStart.QuadPart == SM8750_UFS_BASE ||
+            (r.RangeStart.QuadPart & (UKE_HANDOFF_PAGE - 1)) != 0) {
+            continue;
+        }
+        page = (PUCHAR)StorPortGetDeviceBase(Ext, ConfigInfo->AdapterInterfaceType, ConfigInfo->SystemIoBusNumber,
+                                             r.RangeStart, r.RangeLength, FALSE);
+        if (page == NULL) {
+            continue;
+        }
+        /* aligned 32-bit reads only: the mapping is device memory */
+        for (ULONG j = 0u; j < UKE_HANDOFF_PAGE / 4u; ++j) {
+            Ext->HandoffCopy[j] = ((volatile ULONG*)page)[j];
+        }
+        for (ULONG j = 0u; j < UKE_HANDOFF_PAGE / 4u; ++j) {
+            ((volatile ULONG*)page)[j] = 0u;
+        }
+        UkeUfsMemBarrier();
+        Ext->HandoffResult = UkeHandoffParse((const uint8_t*)Ext->HandoffCopy, UKE_HANDOFF_PAGE, &Ext->Handoff);
+        UkeHandoffWipe(Ext->HandoffCopy, sizeof(Ext->HandoffCopy));
+        StorPortFreeDeviceBase(Ext, page);
+        if (Ext->HandoffResult == UKE_HANDOFF_OK &&
+            (UkeUfsReadDwordParam(Ext, (PUCHAR)"KeyHandoff", 1u) == 0u ||
+             UkeHandoffFind(&Ext->Handoff, UKE_HANDOFF_ROLE_METADATA) == NULL)) {
+            UkeHandoffWipe(&Ext->Handoff, sizeof(Ext->Handoff));
+            Ext->HandoffResult = UKE_HANDOFF_EMPTY;
+        }
+        return;
+    }
+}
+
+/* HCE value for a controller enable: with a handoff, ICE is initialized first and CGE set (AuxOS order) */
+ULONG UkeUfsHceEnableValue(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive) {
+    UKE_ICE_IO io = {Ext, UkeUfsIceRead, UkeUfsIceWrite, UkeUfsIceDelayUs};
+    ULONG span = Ext->MmioLength > UKE_ICE_OFFSET_IN_UFS ? Ext->MmioLength - UKE_ICE_OFFSET_IN_UFS : 0u;
+    int r;
+
+    Ext->CryptoEngaged = FALSE;
+    if (!Ext->Handoff.Valid || !AtPassive || Ext->DumpMode != 0u || Ext->CryptoCap.NumSlots == 0u) {
+        return UFS_HCE_ENABLE;
+    }
+    r = Ext->Ice.Supported ? UKE_ICE_OK : UkeIceProbe(&Ext->Ice, &io, span);
+    if (r == UKE_ICE_OK) {
+        r = UkeIceEnable(&Ext->Ice);
+    }
+    Ext->IceEnableResult = r;
+    if (r != UKE_ICE_OK) {
+        return UFS_HCE_ENABLE;
+    }
+    Ext->CryptoEngaged = TRUE;
+    return UFS_HCE_ENABLE | UFS_HCE_CRYPTO_ENABLE;
+}
+
+typedef struct _UKE_UFS_KEY_HANDOFF_STATUS {
+    ULONG Magic;            /* 'UFKS' */
+    ULONG Version;
+    LONG  HandoffResult;
+    ULONG Count;
+    ULONG Roles;            /* bit n = role n present */
+    ULONG Lun;
+    ULONG StartLbaLo;
+    ULONG StartLbaHi;
+    ULONG BlockCountLo;
+    ULONG BlockCountHi;
+    LONG  IceEnableResult;
+    ULONG CryptoEngaged;
+    LONG  BindResult;
+    LONG  ProgramResult;
+    ULONG KmStatus;
+    ULONG HwkmIp;
+} UKE_UFS_KEY_HANDOFF_STATUS;
+
+/* After a passive controller init: bind the metadata key to ICE slot 0 over userdata and program it */
+VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext) {
+    UKE_SCM_OPS scm = {Ext, UkeUfsSmc, UkeUfsScmSleepMs};
+    const UKE_HANDOFF_KEY* meta = UkeHandoffFind(&Ext->Handoff, UKE_HANDOFF_ROLE_METADATA);
+    UKE_UFS_KEY_HANDOFF_STATUS st;
+    uint32_t handle = 0u;
+    int bind = 1, prog = 1;
+
+    if (meta != NULL && Ext->CryptoEngaged && Ext->Ice.Ready && Ext->ScmShm.Virt != NULL && !Ext->ScmShm.Retained) {
+        bind = UkeUfsCryptoBind(&Ext->Crypto, UKE_UFS_KEY_METADATA, 0u, (uint8_t)Ext->Handoff.Lun,
+                                Ext->Handoff.StartLba, Ext->Handoff.BlockCount, NULL, &handle);
+        if (bind == UKE_UFS_CRYPTO_OK) {
+            prog = UkeIceProgramKey(&Ext->Ice, &scm, &Ext->ScmShm, 0u, meta->Wrapped, meta->Size);
+            if (prog == UKE_ICE_OK) {
+                (VOID)UkeUfsCryptoMarkProgrammed(&Ext->Crypto, handle);
+            }
+        }
+    }
+    Ext->MetaProgramResult = prog;
+
+    UkeUfsMemZero(&st, sizeof(st));
+    st.Magic = 0x534B4655u;
+    st.Version = 1u;
+    st.HandoffResult = Ext->HandoffResult;
+    st.Count = Ext->Handoff.Count;
+    for (ULONG i = 0u; i < Ext->Handoff.Count && i < UKE_HANDOFF_ENTRIES; ++i) {
+        st.Roles |= 1u << (Ext->Handoff.Keys[i].Role & 31u);
+    }
+    st.Lun = Ext->Handoff.Lun;
+    st.StartLbaLo = (ULONG)Ext->Handoff.StartLba;
+    st.StartLbaHi = (ULONG)(Ext->Handoff.StartLba >> 32);
+    st.BlockCountLo = (ULONG)Ext->Handoff.BlockCount;
+    st.BlockCountHi = (ULONG)(Ext->Handoff.BlockCount >> 32);
+    st.IceEnableResult = Ext->IceEnableResult;
+    st.CryptoEngaged = Ext->CryptoEngaged ? 1u : 0u;
+    st.BindResult = bind;
+    st.ProgramResult = prog;
+    st.KmStatus = Ext->Ice.KmStatus;
+    st.HwkmIp = Ext->Ice.HwkmIpVersion;
+    {
+        ULONG len = sizeof(st);
+        PUCHAR buf = StorPortAllocateRegistryBuffer(Ext, &len);
+        if (buf != NULL) {
+            if (len >= sizeof(st)) {
+                StorPortCopyMemory(buf, &st, sizeof(st));
+                (VOID)StorPortRegistryWrite(Ext, (PUCHAR)"UkeUfsKeyHandoff", 1, REG_BINARY, buf, sizeof(st));
+            }
+            StorPortFreeRegistryBuffer(Ext, buf);
+        }
+    }
+}

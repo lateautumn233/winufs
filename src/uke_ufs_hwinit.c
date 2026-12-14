@@ -248,6 +248,10 @@ BOOLEAN UkeUfsStopController(_In_ PUKE_UFS_EXTENSION Ext) {
     UkeUfsRegWrite(Ext, UFS_REG_UTRLRSR, 0u);
     UkeUfsRegWrite(Ext, UFS_REG_UTMRLRSR, 0u);
     UkeUfsRegWrite(Ext, UFS_REG_HCE, 0u);
+    /* A controller disable clears the ICE keyslots and the HWKM state */
+    Ext->CryptoEngaged = FALSE;
+    UkeIceInvalidate(&Ext->Ice);
+    UkeUfsCryptoReset(&Ext->Crypto);
     Ext->ControllerStopped =
         UkeUfsPollReg(Ext, UFS_REG_HCE, UFS_HCE_ENABLE, 0u, 100u, NULL, FALSE);
     return Ext->ControllerStopped;
@@ -698,7 +702,7 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
     }
     Ext->Telemetry.Cfg1After = UkeUfsRegRead(Ext, UFS_QCOM_REG_UFS_CFG1);
 
-    UkeUfsRegWrite(Ext, UFS_REG_HCE, UFS_HCE_ENABLE);
+    UkeUfsRegWrite(Ext, UFS_REG_HCE, UkeUfsHceEnableValue(Ext, AtPassive));
     Ext->ControllerStopped = FALSE;
     StorPortStallExecution(100u);
     if (!UkeUfsPollReg(Ext, UFS_REG_HCE, UFS_HCE_ENABLE, UFS_HCE_ENABLE, 100u, NULL, AtPassive)) {
@@ -748,7 +752,7 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
         if (!started && tries < 4u) {
             if (!UkeUfsStopController(Ext)) break;
             UkeUfsRegWrite(Ext, UFS_REG_IS, 0xffffffffu);
-            UkeUfsRegWrite(Ext, UFS_REG_HCE, UFS_HCE_ENABLE);
+            UkeUfsRegWrite(Ext, UFS_REG_HCE, UkeUfsHceEnableValue(Ext, AtPassive));
             Ext->ControllerStopped = FALSE;
             StorPortStallExecution(100u);
             if (!UkeUfsPollReg(Ext, UFS_REG_HCE, UFS_HCE_ENABLE, UFS_HCE_ENABLE, 100u, NULL, AtPassive)) break;

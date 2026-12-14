@@ -576,6 +576,7 @@ ULONG UkeUfsFindAdapter(
     if (!UkeUfsMapRange(ext, ConfigInfo)) {
         return SP_RETURN_NOT_FOUND;
     }
+    UkeUfsConsumeHandoff(ext, ConfigInfo);
 
     ConfigInfo->MaximumTransferLength = ext->MaxTransferLength;
     ConfigInfo->NumberOfPhysicalBreaks =
@@ -650,7 +651,11 @@ BOOLEAN UkeUfsPassiveInitialize(PVOID DeviceExtension) {
     BOOLEAN ok = UkeUfsInitController(ext, TRUE);
     ext->AdapterReady = ok;
     if (ok) {
-        UkeUfsCryptoProbe(ext);
+        if (ext->Handoff.Valid) {
+            UkeUfsActivateMetadataKey(ext);    /* the probe would re-run the ICE init under the programmed key */
+        } else {
+            UkeUfsCryptoProbe(ext);
+        }
     }
     return ok;
 }

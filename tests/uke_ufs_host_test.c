@@ -6,6 +6,7 @@
 #include "../src/uke_ufs_codec.h"
 #include "../src/uke_ufs_crypto.h"
 #include "../src/uke_ufs_ice.h"
+#include "../src/uke_ufs_handoff.h"
 
 static unsigned int checks;
 #define CHECK(condition) do { assert(condition); ++checks; } while (0)
@@ -406,6 +407,87 @@ static void test_scm_ice(void) {
     CHECK(UkeIceProgramKey(&ice, &ops, &shm, 1u, key, 100u) == UKE_ICE_ENOTREADY);
 }
 
+static void put32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void put64(uint8_t* p, uint64_t v) {
+    put32(p, (uint32_t)v);
+    put32(p + 4, (uint32_t)(v >> 32));
+}
+
+/* A page as AuxOS writes it (ufs-key-handoff.h): Warsaw userdata at 14411628544 bytes */
+static void handoff_page(uint8_t* page, uint32_t count) {
+    memset(page, 0, UKE_HANDOFF_PAGE);
+    put32(page, UKE_HANDOFF_MAGIC);
+    put32(page + 4, UKE_HANDOFF_VERSION | UKE_HANDOFF_HEADER << 16);
+    put32(page + 8, count);
+    put32(page + 12, 0u);
+    put64(page + 16, 14411628544ull / 512u);
+    put64(page + 24, 1000000ull * 8u);
+    put32(page + 32, 4096u);
+    for (uint32_t i = 0u; i < 16u; ++i) page[36 + i] = (uint8_t)(0xA0u + i);
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint8_t* e = page + UKE_HANDOFF_HEADER + i * UKE_HANDOFF_ENTRY;
+        put32(e, i + 1u);
+        put32(e + 4, 100u);
+        for (uint32_t j = 0u; j < 16u; ++j) e[8 + j] = i ? (uint8_t)(0x10u * i + j) : 0u;
+        for (uint32_t j = 0u; j < 100u; ++j) e[24 + j] = (uint8_t)(i * 7u + j);
+    }
+}
+
+static void test_handoff(void) {
+    static uint8_t page[UKE_HANDOFF_PAGE];
+    UKE_HANDOFF h;
+    const UKE_HANDOFF_KEY* k;
+
+    handoff_page(page, 3u);
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_OK && h.Valid && h.Count == 3u);
+    CHECK(h.StartLba == 14411628544ull / 4096u && h.BlockCount == 1000000u && h.Lun == 0u && h.DataUnit == 4096u);
+    CHECK(h.PartitionGuid[0] == 0xA0u && h.PartitionGuid[15] == 0xAFu);
+    k = UkeHandoffFind(&h, UKE_HANDOFF_ROLE_METADATA);
+    CHECK(k && k->Size == 100u && k->Wrapped[0] == 0u && k->Wrapped[99] == 99u && k->KeyId[0] == 0u);
+    k = UkeHandoffFind(&h, UKE_HANDOFF_ROLE_DE_USER0);
+    CHECK(k && k->Wrapped[0] == 14u && k->KeyId[0] == 0x20u && k->KeyId[15] == 0x2Fu);
+    CHECK(UkeHandoffFind(&h, UKE_HANDOFF_ROLE_CE_USER0) == NULL);
+
+    /* empty / consumed page, short buffer */
+    memset(page, 0, sizeof(page));
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_EMPTY && !h.Valid);
+    CHECK(UkeHandoffFind(&h, UKE_HANDOFF_ROLE_METADATA) == NULL);
+    handoff_page(page, 3u);
+    CHECK(UkeHandoffParse(page, 4095u, &h) == UKE_HANDOFF_EINVAL && !h.Valid);
+
+    /* malformed headers: version, header size, counts, LUN, data unit, extent */
+    struct { uint32_t off; uint64_t v; int wide; } bad[] = {
+        {4, 2u | UKE_HANDOFF_HEADER << 16, 0}, {4, 1u | 48u << 16, 0}, {8, 0u, 0}, {8, 9u, 0}, {12, 256u, 0},
+        {32, 512u, 0}, {16, 0u, 1}, {16, 7u, 1}, {24, 0u, 1}, {24, 12u, 1}, {16, UINT64_MAX - 7u, 1},
+    };
+    for (unsigned i = 0u; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        handoff_page(page, 3u);
+        if (bad[i].wide) put64(page + bad[i].off, bad[i].v); else put32(page + bad[i].off, (uint32_t)bad[i].v);
+        CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_EINVAL && !h.Valid && h.Count == 0u);
+    }
+    /* malformed entries: unknown role, empty or oversize key, duplicate role; nothing of a key survives */
+    {
+        uint32_t entry[][2] = {{0u, 100u}, {5u, 100u}, {2u, 0u}, {2u, 113u}, {1u, 100u}};
+        for (unsigned i = 0u; i < sizeof(entry) / sizeof(entry[0]); ++i) {
+            handoff_page(page, 3u);
+            put32(page + UKE_HANDOFF_HEADER + 2u * UKE_HANDOFF_ENTRY, entry[i][0]);
+            put32(page + UKE_HANDOFF_HEADER + 2u * UKE_HANDOFF_ENTRY + 4u, entry[i][1]);
+            CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_EINVAL && !h.Valid);
+            CHECK(h.Keys[0].Wrapped[99] == 0u && h.Keys[1].Size == 0u);
+        }
+    }
+    /* trailing entries beyond count are ignored */
+    handoff_page(page, 3u);
+    put32(page + 8, 1u);
+    CHECK(UkeHandoffParse(page, sizeof(page), &h) == UKE_HANDOFF_OK && h.Count == 1u &&
+          UkeHandoffFind(&h, UKE_HANDOFF_ROLE_DE_SYSTEM) == NULL);
+    UkeHandoffWipe(&h, sizeof(h));
+    CHECK(!h.Valid && h.Keys[0].Wrapped[99] == 0u);
+}
+
 int main(void) {
     UKE_UFS_UCD_SLOT slot;
     UKE_UFSHCI_UTRD utrd;
@@ -426,6 +508,7 @@ int main(void) {
     CHECK(Sm8750Lanes(2, 2, 2) == 2);
     CHECK(Sm8750Lanes(2, 1, 2) == 1);
     CHECK(Sm8750Lanes(2, 2, 0) == 0);
+    test_handoff();
 
     /* 1. Verify JESD223 structure sizes and slot geometry */
     CHECK(sizeof(UKE_UFSHCI_UTRD) == 32u);

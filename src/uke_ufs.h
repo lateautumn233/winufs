@@ -38,6 +38,7 @@ FORCEINLINE VOID UkeUfsMemBarrier(VOID) {
 #include "uke_ufs_codec.h"
 #include "uke_ufs_crypto.h"
 #include "uke_ufs_ice.h"
+#include "uke_ufs_handoff.h"
 #include "../include/uke_ufs_rpmb_if.h"
 
 #ifdef __cplusplus
@@ -116,6 +117,17 @@ typedef struct _UKE_UFS_EXTENSION {
     UKE_UFS_CRYPTO_TABLE Crypto;
     UKE_ICE              Ice;            /* HWKM v2 engine at UFS + 0x4000 (Ice.Supported after probe) */
     UKE_SCM_SHM          ScmShm;         /* 8 KiB of the uncached pool, bridged only during SCM calls */
+    /*
+     * Wrapped userdata keys from AuxiliaryOS (copied from the reserved page in FindAdapter, page cleared). With
+     * a valid handoff ICE is enabled before every HCE and the metadata key programmed after a passive init, so
+     * ordinary reads inside userdata come back with the dm-default-key layer removed.
+     */
+    UKE_HANDOFF          Handoff;
+    ULONG                HandoffCopy[UKE_HANDOFF_PAGE / 4u];  /* scratch for the page, cleared after parsing */
+    LONG                 HandoffResult;  /* UKE_HANDOFF_* of the parse, 1 = no handoff range */
+    LONG                 IceEnableResult;
+    LONG                 MetaProgramResult;
+    BOOLEAN              CryptoEngaged;  /* ICE enabled before the last HCE, CGE set */
     UKE_UFS_DUMP_PRIVATE_DATA DumpData;
     UKE_UFS_SRB_EXT      DumpSrb;
 
@@ -193,6 +205,10 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
 ULONG UkeUfsReadDwordParam(_In_ PUKE_UFS_EXTENSION Ext, _In_ PUCHAR Name, _In_ ULONG Default);
 /* uke_ufs_cryptoinit.c: opt-in (CryptoProbe registry DWORD) read-only check of the SCM and ICE paths */
 VOID UkeUfsCryptoProbe(_In_ PUKE_UFS_EXTENSION Ext);
+/* uke_ufs_cryptoinit.c: key handoff (FindAdapter), HCE value with ICE (InitController), metadata key (passive) */
+VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_INFORMATION ConfigInfo);
+ULONG UkeUfsHceEnableValue(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive);
+VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext);
 
 /* uke_ufs_smc.c */
 void UkeUfsSmc(void* ctx, const uint64_t a[8], uint64_t r[4]);
