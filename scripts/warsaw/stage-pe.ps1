@@ -2,8 +2,15 @@
 #   host.py run stage-pe.ps1 F:\Warsaw45\ufs56.img
 # Checks: AuxiliaryOS, root, /run tmpfs; prints the UFS read-only lines of dmesg. The loop and ESP are read-only.
 param([Parameter(Mandatory)][string]$Image, [string]$Serial = 'PHONE-SERIAL')
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'   # adb writes progress to stderr; failures are checked through $LASTEXITCODE
 function Invoke-Phone { & adb -s $Serial @args; if ($LASTEXITCODE) { throw "adb $args" } }
+# wait up to 3 minutes for the phone to come up in AuxiliaryOS after kexec
+$deadline = (Get-Date).AddMinutes(3)
+while ((Get-Date) -lt $deadline) {
+    $os = (& adb -s $Serial shell uname -s 2>$null)
+    if ("$os".Trim() -eq 'AuxiliaryOS') { break }
+    Start-Sleep 3
+}
 if ((Invoke-Phone shell uname -s).Trim() -ne 'AuxiliaryOS') { throw 'phone is not in AuxiliaryOS' }
 Invoke-Phone root
 Start-Sleep 2

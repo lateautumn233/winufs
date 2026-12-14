@@ -1,10 +1,11 @@
 #!/bin/bash
 # One WinPE test round with a new winufs build, step by step (each step can be rerun on its own):
-#   scripts/warsaw/round.sh N pack PKGDIR   upload PKGDIR (inf + sys) and build F:\Warsaw45\ufsN.img on the host
+#   scripts/warsaw/round.sh N pack PKGDIR [OVERLAY]   upload PKGDIR (inf + sys) and optionally an image overlay
+#                                           directory, then build F:\Warsaw45\ufsN.img on the host
 #   scripts/warsaw/round.sh N kexec         Android -> AuxiliaryOS (kexec-auxos.sh)
 #   scripts/warsaw/round.sh N boot          wait for AuxiliaryOS, stage ufsN.img, efi run, release the KD break
 #   scripts/warsaw/round.sh N ip            wait for the WinPE address announce
-#   scripts/warsaw/round.sh N pe IP "cmd"   run a command in WinPE
+#   scripts/warsaw/round.sh N pe IP "cmd"   run a command in WinPE (IP 169.254.3.5 from round 57 on)
 #   scripts/warsaw/round.sh N back IP       wpeutil reboot to Android, then last_kmsg
 set -eo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -19,17 +20,21 @@ pack)
     tmp=$(mktemp -d)
     cp -r "$pkg" "$tmp/$name"
     python3 "$here/host.py" put "$tmp/$name"
+    overlay=
+    if [ -n "${4:-}" ]; then
+        overlay=overlay$n
+        cp -r "$4" "$tmp/$overlay"
+        python3 "$here/host.py" put "$tmp/$overlay"
+    fi
     rm -rf "$tmp"
-    host pack-pe.ps1 "$name" "ufs$n"
+    host pack-pe.ps1 "$name" "ufs$n" $overlay
     ;;
 kexec)
     "$here/kexec-auxos.sh" "$n" "${3:-}"
     ;;
 boot)
-    for i in {1..60}; do
-        [ "$(timeout 5 adb -s $serial shell uname -s 2>/dev/null | tr -d '\r')" = AuxiliaryOS ] && break
-        sleep 3
-    done
+    # one adb server at a time: the debug host drives the phone from here until it is back in Android
+    adb kill-server 2>/dev/null || true
     host stage-pe.ps1 "F:\\Warsaw45\\ufs$n.img" | tee "$here/../../out/p0/stage$n.log"
     host efi-run.ps1
     for i in {1..20}; do sleep 5; host kd.ps1 go | grep -q GO && break || true; done
@@ -43,6 +48,7 @@ pe)
     ;;
 back)
     host pe.ps1 "${3:?ip}" reboot || true
+    python3 "$here/host.py" ps <<< 'adb kill-server' || true
     "$here/last-kmsg.sh" "$n"
     ;;
 *)

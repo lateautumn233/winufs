@@ -1,10 +1,12 @@
 # Debug host: sign a winufs package, inject it into a copy of the WinPE boot.wim and pack a bootable RAM image.
-#   host.py run pack-pe.ps1 PKGDIR NAME      e.g. pkg56 ufs56  ->  F:\Warsaw45\ufs56.img
+#   host.py run pack-pe.ps1 PKGDIR NAME [OVERLAYDIR]   e.g. pkg56 ufs56  ->  F:\Warsaw45\ufs56.img
+# OVERLAYDIR (optional, under pe46) is copied over the image root: Windows\System32\startnet.cmd, ssh\*, ...
 # PKGDIR (under D:\winufs\remote\pe46) holds winufs.inf + winufs.sys; the .cat is regenerated.
 # Base: pe46\boot.wim (storufs disabled, SSH tools), D:\winufs\kd\kd34.img (ESP layout), pe46\bcd53 (KDNET+testsigning).
 param(
     [Parameter(Mandatory)][string]$Pkg,
     [Parameter(Mandatory)][string]$Name,
+    [string]$Overlay = '',
     [string]$BaseWim = 'boot.wim',
     [string]$Bcd = 'bcd53',
     [string]$BaseImg = 'D:\winufs\kd\kd34.img',
@@ -31,6 +33,10 @@ if ($LASTEXITCODE) { throw 'mount' }
 try {
     dism /English "/Image:$m" /Add-Driver "/Driver:$pkgDir\winufs.inf" | Select-Object -Last 1
     if ($LASTEXITCODE) { throw 'add-driver' }
+    if ($Overlay) {
+        robocopy (Join-Path $pwd $Overlay) $m /E /NFL /NDL /NJH /NP | Select-Object -Last 3
+        if ($LASTEXITCODE -ge 8) { throw 'overlay' }
+    }
 } catch {
     dism /English /Unmount-Image "/MountDir:$m" /Discard | Select-Object -Last 1
     throw

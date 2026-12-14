@@ -22,3 +22,9 @@ go build -ldflags="-s -w" -o ip.exe ip.go
 ## 自動取得 WinPE 位址
 
 同樣以 Windows ARM64 目標編譯 `go build -o announce.exe announce.go`，將 announce.exe 放到映像的 X:\ssh。boot52.cmd 啟動 SSH 後會向 169.254.3.4 的 UDP 50052 回報三分鐘。偵錯主機在 KDNET 介面就緒後以系統管理員執行 `./wait-pe.ps1`。接收端核對來源介面和 Warsaw 的鄰居 MAC，設定暫時的 /32 路由，輸出 WinPE 位址並關閉 UDP 規則。位址回報不能取代 SSH 主機金鑰驗證。
+
+## 固定位址與快速啟動（第 57 輪起）
+
+`pe57.cmd` 取代 startnet.cmd：`wpeinit -unattend:X:\ssh\unattend.xml` 只做 PnP 不等網路（`EnableNetwork=false`），再以 `wpeutil InitializeNetwork /NoWait` 啟動網路。`netup.exe`（`netup.go`，Windows ARM64 編譯）將 KDNET 網卡設為固定 169.254.3.5/16、關閉 DAD，可綁定 TCP 22 後寫出 `X:\pe-ip.txt`，失敗時退回原 APIPA 路徑。第 57 輪 wpeinit 開始至 pe-sshd 監聽 1.3 秒（原 93 秒）。`announce.exe` 仍照常回報，作為備援。
+
+映像疊加目錄：`Windows\System32\startnet.cmd`（pe57.cmd，CRLF）與 `ssh\{boot57.cmd,netup.exe,unattend.xml}`，以 `scripts/warsaw/round.sh N pack PKGDIR OVERLAY` 注入。

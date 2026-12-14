@@ -1,5 +1,6 @@
 # Debug host: start bootaa64.efi from the staged ESP (after stage-pe.ps1). The phone leaves AuxiliaryOS for WinPE.
 param([string]$Serial = 'PHONE-SERIAL')
+$ErrorActionPreference = 'Continue'
 adb -s $Serial root
 Start-Sleep 2
 if ((adb -s $Serial shell id) -notmatch '^uid=0') { throw 'root' }

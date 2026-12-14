@@ -35,10 +35,11 @@ def ps_quote(a):
 
 def run_ps(body, args):
     script = base64.b64encode(body.encode()).decode()
-    ps = ("$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; "
+    ps = ("$ProgressPreference='SilentlyContinue'; "
           f"Set-Location {ps_quote(WORKDIR)}; $env:PYTHONPATH=\"$pwd\\deps\"; $env:PYTHONWARNINGS='ignore'; "
           f"$__s=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}'))); "
-          "& $__s " + ' '.join(ps_quote(a) for a in args))
+          "try { & $__s " + ' '.join(ps_quote(a) for a in args) +
+          " } catch { 'ERROR: ' + ($_ | Out-String); exit 1 }")
     env = dict(os.environ, SSHPASS=password())
     # the Windows command line is limited to 8191 characters: only a bootstrap goes there, the script via stdin
     boot = 'Invoke-Expression ([Console]::In.ReadToEnd())'

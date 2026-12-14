@@ -23,10 +23,11 @@ mkdir -p /tmp/pkgN && cp out/arm64/winufs.sys /tmp/pkgN/
 sed 's/^DriverVer .*/DriverVer   = MM\/DD\/YYYY,1.0.0.X/' packaging/winufs.inf > /tmp/pkgN/winufs.inf
 #   測試專用登錄值直接加在這份 INF 的 Parameters\Device 段，例如 CryptoProbe，不改倉庫預設 INF
 
-scripts/warsaw/round.sh N pack /tmp/pkgN           # 上傳、簽名、DISM 注入、打包 F:\Warsaw45\ufsN.img
+scripts/warsaw/round.sh N pack /tmp/pkgN /tmp/overlayN   # 上傳、簽名、DISM 注入、疊加檔案、打包 F:\Warsaw45\ufsN.img
+#   overlay 用於固定位址快速啟動，內容見 scripts/pe-ssh/README.md；目前 pe46\boot.wim 尚未內含，需每輪帶上
 scripts/warsaw/round.sh N kexec                    # Android -> AuxiliaryOS
 scripts/warsaw/round.sh N boot                     # 等 AuxiliaryOS、推映像、efi run、放行 KD 初始斷點
-scripts/warsaw/round.sh N ip                       # 等 WinPE 回報位址（UDP 50052），自動加 /32 路由
+scripts/warsaw/round.sh N ip                       # 舊映像：等 WinPE 回報位址（UDP 50052）；第 57 輪起固定 169.254.3.5，可略過
 scripts/warsaw/round.sh N pe IP "pnputil /enum-devices /instanceid ACPI\QCOM24A5\0 /services"
 scripts/warsaw/round.sh N back IP                  # wpeutil reboot 回 Android，抓 last_kmsg
 ```
@@ -58,3 +59,5 @@ winufs 遙測：`Parameters\Device` 下的 `UkeUfsTelemetry`（32 個 ULONG，�
 - 回 Android 優先用 `wpeutil reboot`（已驗證三次）；不行再長按電源鍵。
 - WinPE 每次 RAM 啟動都換主機金鑰，`pe.ps1` 以位址分開 known_hosts 檔。
 - `kd.ps1 go` 只在目標停在初始斷點（`DebugService2`）時送 `g`。
+- kexec 前讓 Android 開機滿 2 分鐘。記憶體碎片時 AuxiliaryOS 只拿到約 756 MB，/run 放不下 742 MB 映像（第 56 輪首次嘗試）；`phone-loadN.log` 的核心位址在 0xc8000000 附近即屬此情況，重啟 Android 再試。
+- Linux 與偵錯主機的 adb server 不能同時連手機：`round.sh boot` 前停本地 server，`back` 前停主機端 server。
