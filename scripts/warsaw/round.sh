@@ -4,6 +4,7 @@
 #                                           directory, then build F:\Warsaw45\ufsN.img on the host
 #   scripts/warsaw/round.sh N kexec         Android -> AuxiliaryOS (kexec-auxos.sh)
 #   scripts/warsaw/round.sh N boot          wait for AuxiliaryOS, stage ufsN.img, efi run, release the KD break
+#   scripts/warsaw/round.sh N vboot         same, but boot /data/vhdx/pe.vhdx mapped by vhdmap at boot
 #   scripts/warsaw/round.sh N ip            wait for the WinPE address announce
 #   scripts/warsaw/round.sh N pe IP "cmd"   run a command in WinPE (IP 169.254.3.5 from round 57 on)
 #   scripts/warsaw/round.sh N back IP       wpeutil reboot to Android, then last_kmsg
@@ -33,14 +34,19 @@ pack)
 kexec)
     "$here/kexec-auxos.sh" "$n" "${3:-}"
     ;;
-boot)
+boot|vboot)
     # one adb server at a time: the debug host drives the phone from here until it is back in Android
     # wait for the AuxiliaryOS gadget (1d6b:1040) on the host, then make sure it is not shared with the dev box
     # (the autoattach service would grab it): staging and KDNET run on the host
     adb kill-server 2>/dev/null || true
     python3 "$here/host.py" ps <<< "\$t=(Get-Date).AddMinutes(3); while ((Get-Date) -lt \$t -and !(usbipd list | Select-String '$USBIP_BUSID +1d6b:1040')) { Start-Sleep 3 }; usbipd unbind --busid $USBIP_BUSID 2>&1" || true
-    host stage-pe.ps1 "F:\\Warsaw45\\ufs$n.img" | tee "$here/../../out/p0/stage$n.log"
-    host efi-run.ps1
+    if [ "$step" = vboot ]; then
+        host stage-vhdx.ps1 | tee "$here/../../out/p0/stage$n.log"
+        host efi-run.ps1
+    else
+        host stage-pe.ps1 "F:\\Warsaw45\\ufs$n.img" | tee "$here/../../out/p0/stage$n.log"
+        host efi-run.ps1
+    fi
     for i in {1..20}; do sleep 5; host kd.ps1 go | grep -q GO && break || true; done
     host kd.ps1 status
     ;;
