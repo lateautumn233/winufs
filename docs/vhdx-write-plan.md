@@ -1,4 +1,4 @@
-# Warsaw：讓 Windows 原地寫 /data/vhdx/pe.vhdx（已實施，scratch 已驗證）
+# Warsaw：讓 Windows 原地寫 /data/vhdx/pe.vhdx（已實施，scratch 與 pe.vhdx 平鋪啟動均已驗證）
 
 現狀（第 78 輪）：AuxOS 交接後 NT 內核起來，藍屏 UNMOUNTABLE_BOOT_VOLUME。原因是 winufs 的 userdata
 虛擬盤寫保護（MODE SENSE WP，WRITE 一律 DATA PROTECT），NTFS 無法以讀寫方式掛載系統卷。
@@ -86,6 +86,19 @@
 - 測試注意：userdata 的 f2fs 卷掛著時，Windows 對該卷扇區的 pass-through 寫直接 ACCESS_DENIED（不到 miniport），
   要先 `fsutil volume dismount D:`；`\\.\Scsi0:` 適配器 pass-through 對已認領 LUN 回 INVALID_FUNCTION。
   PE 的 sshd 不能傳檔，工具要打進映像。
+
+## 上機結果（第 87–95 輪，pe.vhdx 8 GiB 平鋪啟動）
+
+- f2fsvd 判定 2097152 塊全在 2421 段內，可寫；從 VHDX 啟動進桌面，開機過程約 220 MB 寫入、0 錯誤。
+- KDNET：BCD `{default}`/`{dbgsettings}` 都要 `loadoptions EEM`、`dbgtransport kdnet.dll`；BYDJ 映像無
+  kdnet.dll，且必須和 28000 內核同版本（26100 那份讓 winload 重置，第 89 輪），改用 ADK 10.1.28000.3481
+  WinPE 的 10.0.28000.1。掛 KD 時 CI 會在 BYDJ 簽名不對的 SysWOW64 DLL 上斷下（`CipReportAndReprieveUMCIFailure`），`g` 繼續。
+- 網路：BYDJ 的 winpeshl.ini 走自己的鏈（wpeinit → `WinPE initialization.ps1` → Startup 資料夾的
+  `StartUp.cmd`），從不執行 startnet.cmd。make-vhdx 在同一 Startup 資料夾放 `winufs.cmd`：寫 `X:\boots.txt`、
+  加 Warsaw-SSH 防火牆規則（只許 169.254.3.4 連 TCP 22）、呼叫 overlay 的 startnet。overlay 要帶
+  pe-sshd.exe、authorized_keys、announce.exe（主機 `pe46\overlay93`）。
+- 第 94 輪：SSH 169.254.3.5 可用，寫入隨機標記 `X:\persist.txt` 後 `wpeutil reboot`；第 95 輪重新從 VHDX 啟動，
+  標記一致，`boots.txt` 兩行（每次開機一行），持久化成立。
 
 ## 不做的事
 

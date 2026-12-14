@@ -62,13 +62,34 @@ try {
     }
     if (Test-Path "$pkgDir\f2fs.sys") { Copy-Item "$pkgDir\f2fs.sys" "${v}:\Windows\System32\drivers\f2fs.sys" -Force }
     if ($Vd) { Copy-Item $vdSys "${v}:\Windows\System32\drivers\f2fsvd.sys" -Force }
-    # BYDJ's image has no kdnet.dll: the kernel's KDNET (BCD dbgtransport kdnet.dll) then never starts while
-    # bootmgr and winload debug fine (round 88). It must match the build: the 26100 one from pe46 made winload
-    # reset (round 89); kdnet-28000\ holds the 26H1 ADK arm64 WinPE's (10.0.28000.1, add-on 10.1.28000.3481).
-    if (!(Test-Path "${v}:\Windows\System32\kdnet.dll")) {
-        if (!(Test-Path $KdNet)) { throw "kdnet.dll missing in the image and at $KdNet" }
-        Copy-Item $KdNet "${v}:\Windows\System32\kdnet.dll"
-        'kdnet.dll added'
+    # BYDJ's winpeshl.ini runs its own chain (wpeinit, WinPE initialization.ps1, the Startup folder's StartUp.cmd),
+    # never startnet.cmd: the overlay's startnet (netup, pe-sshd) did not run in round 91. Start it from the same
+    # Startup folder, next to BYDJ's own; X:\boots.txt gets a line per boot (the persistence check).
+    if (Test-Path "${v}:\Program Files\StartAllBack\StartUp.cmd") {
+        $st = "${v}:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"
+        New-Item -ItemType Directory -Force $st | Out-Null
+        Set-Content "$st\winufs.cmd" @(
+            '@echo off',
+            'echo boot %date% %time% >> X:\boots.txt',
+            # pe46's base has this rule built in, BYDJ has none
+            'netsh advfirewall firewall add rule name=Warsaw-SSH dir=in action=allow protocol=TCP localport=22 remoteip=169.254.3.4 > X:\winufs-fw.log 2>&1',
+            'call X:\Windows\System32\startnet.cmd > X:\winufs-startup.log 2>&1'
+        ) -Encoding Ascii
+        'Startup\winufs.cmd added'
+    }
+    # Pristine BYDJ has no kdnet.dll: the kernel's KDNET (BCD dbgtransport kdnet.dll) then never starts while
+    # bootmgr and winload debug fine (round 88). It must match the build: pe46\boot.wim carries a 26100 one, which
+    # made winload reset (round 89); kdnet-28000\ holds the 26H1 ADK arm64 WinPE's (10.0.28000.1, add-on
+    # 10.1.28000.3481). The image's copy belongs to TrustedInstaller.
+    $kd = "${v}:\Windows\System32\kdnet.dll"
+    $want = (Get-Item $KdNet).VersionInfo.FileVersion
+    if (!(Test-Path $kd) -or (Get-Item $kd).VersionInfo.FileVersion -ne $want) {
+        if (Test-Path $kd) {
+            takeown /f $kd | Out-Null
+            icacls $kd /grant '*S-1-5-32-544:F' | Out-Null
+        }
+        Copy-Item $KdNet $kd -Force
+        "kdnet.dll -> $want"
     }
 
     reg load HKLM\WinufsVhdx "${v}:\Windows\System32\config\SYSTEM" | Out-Null
