@@ -110,6 +110,12 @@ try {
     bcdedit /store $bcd /set '{dbgsettings}' port 50000 | Out-Null
     bcdedit /store $bcd /set '{dbgsettings}' key 1.2.3.4 | Out-Null
     bcdedit /store $bcd /set '{dbgsettings}' busparams 1 | Out-Null
+    # as bcd53 (the RAM images): without EEM the kernel's KDNET never comes up on the phone's USB (round 87:
+    # bootmgr and winload debugged fine, the kernel never connected, so no network and no SSH either)
+    bcdedit /store $bcd /set '{dbgsettings}' loadoptions EEM | Out-Null
+    bcdedit /store $bcd /set '{dbgsettings}' dhcp yes | Out-Null
+    bcdedit /store $bcd /set '{default}' loadoptions EEM | Out-Null
+    bcdedit /store $bcd /set '{default}' dbgtransport kdnet.dll | Out-Null
     bcdedit /store $bcd /timeout 0 | Out-Null
     bcdedit /store $bcd /enum all | Select-String 'identifier|标识符|device|path|testsigning|debug|hostip|port|busparams'
     Get-ChildItem -Recurse "${s}:\EFI" -Include *.efi | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 160
