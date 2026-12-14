@@ -35,9 +35,10 @@ kexec)
     ;;
 boot)
     # one adb server at a time: the debug host drives the phone from here until it is back in Android
+    # wait for the AuxiliaryOS gadget (1d6b:1040) on the host, then make sure it is not shared with the dev box
+    # (the autoattach service would grab it): staging and KDNET run on the host
     adb kill-server 2>/dev/null || true
-    # take the phone back from the Linux usbip client (KDNET also needs it on the host)
-    python3 "$here/host.py" ps <<< "usbipd unbind --busid $USBIP_BUSID 2>&1" || true
+    python3 "$here/host.py" ps <<< "\$t=(Get-Date).AddMinutes(3); while ((Get-Date) -lt \$t -and !(usbipd list | Select-String '$USBIP_BUSID +1d6b:1040')) { Start-Sleep 3 }; usbipd unbind --busid $USBIP_BUSID 2>&1" || true
     host stage-pe.ps1 "F:\\Warsaw45\\ufs$n.img" | tee "$here/../../out/p0/stage$n.log"
     host efi-run.ps1
     for i in {1..20}; do sleep 5; host kd.ps1 go | grep -q GO && break || true; done
@@ -51,9 +52,9 @@ pe)
     ;;
 back)
     host pe.ps1 "${3:?ip}" reboot || true
-    python3 "$here/host.py" ps <<< 'adb kill-server' || true
-    # share the phone with the Linux dev box again; its usbip-autoattach service picks it up within seconds
-    python3 "$here/host.py" ps <<< "usbipd bind --busid $USBIP_BUSID --force 2>&1" || true
+    # share the phone with the Linux dev box again once Android's USB device is up on the host (binding the
+    # WinPE KDNET device instead does not carry over); the usbip-autoattach service then picks it up
+    python3 "$here/host.py" ps <<< "\$t=(Get-Date).AddMinutes(2); while ((Get-Date) -lt \$t -and !(usbipd list | Select-String '$USBIP_BUSID +18d1:')) { Start-Sleep 3 }; adb kill-server 2>\$null; usbipd unbind --busid $USBIP_BUSID 2>&1; Start-Sleep 3; usbipd bind --busid $USBIP_BUSID --force 2>&1" || true
     for i in {1..24}; do timeout 5 adb -s "${SERIAL:-PHONE-SERIAL}" get-state >/dev/null 2>&1 && break; sleep 5; done
     "$here/last-kmsg.sh" "$n"
     ;;

@@ -41,11 +41,15 @@ def run_ps(body, args):
           "try { & $__s " + ' '.join(ps_quote(a) for a in args) +
           " } catch { 'ERROR: ' + ($_ | Out-String); exit 1 }")
     env = dict(os.environ, SSHPASS=password())
-    # the Windows command line is limited to 8191 characters: only a bootstrap goes there, the script via stdin
-    boot = 'Invoke-Expression ([Console]::In.ReadToEnd())'
+    # the Windows command line is limited to 8191 characters: only a bootstrap goes there, the script via stdin.
+    # The bootstrap reads up to an end marker line: stdin EOF does not always reach the remote PowerShell, and
+    # ReadToEnd() then waits forever.
+    boot = ("$__l=New-Object Collections.Generic.List[string]; "
+            "while ($true) { $__x=[Console]::In.ReadLine(); if ($__x -eq $null -or $__x -eq '#__WINUFS_END__') { break }; "
+            "$__l.Add($__x) }; Invoke-Expression ($__l -join [char]10)")
     cmd = ['sshpass', '-e', 'ssh', '-o', 'ConnectTimeout=6', HOST,
            'powershell -NoProfile -NonInteractive -EncodedCommand ' + base64.b64encode(boot.encode('utf-16le')).decode()]
-    r = subprocess.run(cmd, input=ps.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    r = subprocess.run(cmd, input=(ps + '\n#__WINUFS_END__\n').encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     try:
         text = r.stdout.decode('utf-8')
     except UnicodeDecodeError:

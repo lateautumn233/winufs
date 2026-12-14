@@ -1,7 +1,8 @@
 # Debug host: sign a winufs package, inject it into a copy of the WinPE boot.wim and pack a bootable RAM image.
 #   host.py run pack-pe.ps1 PKGDIR NAME [OVERLAYDIR]   e.g. pkg56 ufs56  ->  F:\Warsaw45\ufs56.img
 # OVERLAYDIR (optional, under pe46) is copied over the image root: Windows\System32\startnet.cmd, ssh\*, ...
-# PKGDIR (under D:\winufs\remote\pe46) holds winufs.inf + winufs.sys; the .cat is regenerated.
+# PKGDIR (under D:\winufs\remote\pe46) holds winufs.inf + winufs.sys; the .cat is regenerated. An f2fs.sys there
+# (winf2fs) is signed, copied to System32\drivers and registered as a boot-time file system service (WinPE has no sc.exe).
 # Base: pe46\boot.wim (storufs disabled, SSH tools), D:\winufs\kd\kd34.img (ESP layout), pe46\bcd53 (KDNET+testsigning).
 param(
     [Parameter(Mandatory)][string]$Pkg,
@@ -33,6 +34,24 @@ if ($LASTEXITCODE) { throw 'mount' }
 try {
     dism /English "/Image:$m" /Add-Driver "/Driver:$pkgDir\winufs.inf" | Select-Object -Last 1
     if ($LASTEXITCODE) { throw 'add-driver' }
+    if (Test-Path "$pkgDir\f2fs.sys") {
+        & $tool sign /fd certHash /s My /n $Cert "$pkgDir\f2fs.sys" | Select-Object -Last 1
+        if ($LASTEXITCODE) { throw 'sign f2fs' }
+        Copy-Item "$pkgDir\f2fs.sys" "$m\Windows\System32\drivers\f2fs.sys" -Force
+        reg load HKLM\WinufsPe "$m\Windows\System32\config\SYSTEM" | Out-Null
+        try {
+            $k = 'HKLM\WinufsPe\ControlSet001\Services\f2fs'
+            reg add $k /v Type /t REG_DWORD /d 2 /f | Out-Null
+            reg add $k /v Start /t REG_DWORD /d 1 /f | Out-Null
+            reg add $k /v ErrorControl /t REG_DWORD /d 1 /f | Out-Null
+            reg add $k /v Group /t REG_SZ /d 'File System' /f | Out-Null
+            reg add $k /v ImagePath /t REG_EXPAND_SZ /d '\SystemRoot\System32\drivers\f2fs.sys' /f | Out-Null
+            'f2fs service added'
+        } finally {
+            [gc]::Collect()
+            reg unload HKLM\WinufsPe | Out-Null
+        }
+    }
     if ($Overlay) {
         robocopy (Join-Path $pwd $Overlay) $m /E /NFL /NDL /NJH /NP | Select-Object -Last 3
         if ($LASTEXITCODE -ge 8) { throw 'overlay' }
