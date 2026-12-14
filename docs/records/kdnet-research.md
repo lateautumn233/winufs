@@ -1,6 +1,6 @@
 # Warsaw USB KDNET 零收包排查
 
-[操作](kdnet.md) · [實測](progress.md) · [I20](issues.md)
+[操作](../kdnet.md) · [實測](progress.md) · [I20](issues.md)
 
 ## 已知限制
 

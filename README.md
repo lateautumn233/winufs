@@ -4,6 +4,15 @@ SM8750 (Warsaw) Windows ARM64 StorPort miniport，基於 MIT 授權的 uke-ufs�
 目前為唯讀實機驗證版。尚未完成 Windows 裝置測試、CAT 簽章或開機驗證。
 一般 LUN 的寫入視窗強制關閉，不能用於可寫系統磁碟或休眠。
 
+## 使用文件
+
+- [開發計畫](docs/plan.md) · [平台交接](docs/sm8750.md) · [儲存設計](docs/storage.md)
+- [AuxOS 建置與離線映像](docs/offline.md) · [KDNET 連線](docs/kdnet.md)
+
+## 調試紀錄
+
+- [Warsaw 實測](docs/records/warsaw.md) · [歷史進度](docs/records/progress.md) · [問題追蹤](docs/records/issues.md) · [早期 USB 排查](docs/records/kdnet-research.md)
+
 ## 目錄
 
 - `src/` 包含 StorPort、UFSHCI、UPIU 編解碼與控制器初始化。

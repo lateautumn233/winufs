@@ -8,8 +8,8 @@
 
 | 角色 | 位置 |
 |---|---|
-| 手機 | ADB 序號 `PHONE-SERIAL`（`SERIAL` 可改） |
-| Windows 偵錯主機 | `user@debug-host`（`WINUFS_HOST` 可改），工作目錄 `D:\winufs\remote\pe46`，KD 在 `D:\winufs\kd`，映像在 `F:\Warsaw45` |
+| 手機 | ADB 序號：`$SERIAL` / `$WINUFS_SERIAL` 或 `~/.config/winufs/serial`（不進倉庫） |
+| Windows 偵錯主機 | `$WINUFS_HOST` 或 `~/.config/winufs/host`（不進倉庫），工作目錄 `D:\winufs\remote\pe46`，KD 在 `D:\winufs\kd`，映像在 `F:\Warsaw45` |
 | adb 授權 | AuxOS initramfs 的 `etc/adb/adb_keys` 要同時有開發機和偵錯主機的公鑰（`~/.config/winufs/adb_keys`，兩行；開發機 `adbkey.pub` 結尾沒有換行，直接 cat 會拼成一行）。重建只換 initramfs：見 `scripts/build-warsaw-p0.sh` 末尾的 adb.cpio 步驟 |
 | 偵錯主機密碼 | `WINUFS_HOST_PASS` 或 `~/.config/winufs/host.pass`（權限 600，不進倉庫） |
 | AuxiliaryOS 核心 | `out/warsaw-worktree/build-p0/test58.kern`（含金鑰交接頁）與同目錄 `initramfs.cpio`，由 `scripts/build-warsaw-p0.sh ~/.android/adbkey.pub` 產生 `kernel.kern` 後複製改名 |
@@ -39,12 +39,12 @@ scripts/warsaw/round.sh N back IP                  # wpeutil reboot 回 Android�
 
 USB 歸屬：手機在偵錯主機上是 usbipd 的 busid 3-4，開發機的 `usbip-autoattach` 服務一旦該設備已共享就自動接上。`round.sh boot` 先 `usbipd unbind` 讓偵錯主機自己推映像、跑 KDNET；`round.sh back` 回 Android 後再 `usbipd bind --force`，開發機的 adb 幾秒內恢復。等待手機的迴圈裡每次 adb 呼叫都要加 `timeout`，usbip 重接時 adb 會一直掛著。
 
-把工具傳進 WinPE：WinPE 沒有 PowerShell、certutil，pe-sshd 也不支援 SFTP。偵錯主機有唯讀共享 `\\169.254.3.4\peshare`（`D:\winufs\peshare`，防火牆只放行 169.254.3.5 → 169.254.3.4:445），WinPE 內 `net use Z: \\169.254.3.4\peshare /user:DEBUG-HOST\user 密碼` 後直接執行。密碼在命令列裡從 `~/.config/winufs/host.pass` 讀出，不要寫進腳本。
+把工具傳進 WinPE：WinPE 沒有 PowerShell、certutil，pe-sshd 也不支援 SFTP。偵錯主機有唯讀共享 `\\169.254.3.4\peshare`（`D:\winufs\peshare`，防火牆只放行 169.254.3.5 → 169.254.3.4:445），WinPE 內 `net use Z: \\169.254.3.4\peshare /user:<主機名>\<使用者> 密碼` 後直接執行。密碼在命令列裡從 `~/.config/winufs/host.pass` 讀出，不要寫進腳本。
 
 ```bash
 # 讀 userdata 開頭（rawread.c 在 scripts/pe-ssh/，llvm-mingw 編譯，6 KiB 無 CRT）
 P=$(cat ~/.config/winufs/host.pass)
-scripts/warsaw/round.sh N pe 169.254.3.5 "net use Z: \\\\169.254.3.4\\peshare /user:DEBUG-HOST\\user \"$P\" >nul 2>&1 & Z:\\rawread.exe \\\\.\\PhysicalDrive0 14411628544 16384"
+scripts/warsaw/round.sh N pe 169.254.3.5 "net use Z: \\\\169.254.3.4\\peshare /user:<主機名>\\<使用者> \"$P\" >nul 2>&1 & Z:\\rawread.exe \\\\.\\PhysicalDrive0 14411628544 16384"
 ```
 
 ```bash

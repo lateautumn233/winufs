@@ -1,6 +1,6 @@
 # 開放問題
 
-[主計畫](plan.md) · [進度](progress.md) · [儲存設計](storage.md)
+[主計畫](../plan.md) · [進度](progress.md) · [儲存設計](../storage.md)
 
 ## 第 23 輪 EFI 提前重設（I01）
 

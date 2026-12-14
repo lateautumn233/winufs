@@ -1,12 +1,12 @@
 # 離線映像與跨重啟日誌
 
-[主計畫](plan.md) · [進度](progress.md) · [問題 I12–I14](issues.md) · [儲存權限](storage.md)
+[主計畫](plan.md) · [進度](records/progress.md) · [問題 I12–I14](records/issues.md) · [儲存權限](storage.md)
 
 ## Windows 開發機
 
 | 項目 | 設定 |
 |---|---|
-| 登入帳號與主機 | `user@debug-host` |
+| 登入帳號與主機 | `$WINUFS_HOST` 或 `~/.config/winufs/host`（不進倉庫） |
 | Windows 工作目錄 | `D:\winufs` |
 | Linux 專案目錄 | `~/Project/winufs` |
 
@@ -34,33 +34,35 @@ Windows 開發機可用於 ARM64 驅動建置、簽章打包及 WIM、VHDX 離�
 
 Linux 主機執行 `scripts/build-p0-copy.sh --test`，使用 Warsaw 建置的 libc、libauxinstall 與 Monocypher。主機測試需要 `out/p0/rescue.img` 和足夠的 /dev/shm 空間。輸出 `out/p0/p0-initramfs.cpio` 為原 initramfs 附加工具，未包含救援磁碟。
 
-從 userdata 讀取時需先確認 I15 韌體條件和唯讀掛載。於 tmpfs 建立僅 root 可用的空目錄後，以下為本次映像的預定操作，尚未實機執行。
+從 userdata 讀取時需先確認 I15 韌體條件和唯讀掛載。於 tmpfs 建立僅 root 可用的空目錄後，將環境變數 `EXPECTED_SHA256` 設為該映像的預期摘要。
 
 ```sh
-/p0-copy /android-data/winufs/rescue.img /tmp/winufs-p0 7a558e2f2f104f4337586a819445d619e1d285323830e4d59a1b949f59951e0e
+/p0-copy /android-data/winufs/rescue.img /tmp/winufs-p0 "$EXPECTED_SHA256"
 ```
 
 只在回傳成功時使用 RAM 檔案。重新封裝會改變 GPT 識別及映像摘要，須以開發機新產物更新預期值。工具不執行分割、格式化、掛載或 kexec。
 
 ### AuxOS ADB 直傳 RAM
 
-1. 在 Linux 主機執行 `scripts/build-warsaw-p0.sh /path/to/adbkey.pub`。傳入 USB 直連開發機的 ADB 公鑰，勿複製私鑰。需要本機 `~/kexec`、已初始化的依賴和對應的 kexec-lkm 產物。腳本在全新 `out/warsaw` 中套用補丁並建置 `build-p0`，不執行 kexec。
-2. 切換前確認實機授權及 DroidVM 已停止。使用 Warsaw 唯讀 UFS 設定，保留 Gunyah watchdog 接管。Windows 直連 AuxiliaryOS USB 時保留本機 ADB，避免經 USBIP 重新綁定。先核對機型、序號及可用 RAM，至少預留兩份鏡像與 EFI 執行空間。
-   第四次測試的 Linux 載入參數如下。此命令僅載入，切換仍須另外核實授權、DroidVM 停止狀態、記憶體掃描、SMMU 和 mtdoops。低碎片配置捨棄部分可用 RAM，實際容量隨 Android 狀態改變。
+使用 [KDNET](kdnet.md) 時，請在建立 Runtime 後改用 USB 交接命令。
+
+1. 在 Linux 主機執行 `scripts/build-warsaw-p0.sh /path/to/adbkey.pub`。傳入 USB 直連開發機的 ADB 公鑰，勿複製私鑰。需要本機 `~/kexec`、已初始化的依賴和對應的 kexec-lkm 產物。腳本從 `AuxiliaryOS/` Git 工作樹直接編譯，可重複執行。產物位於 `out/warsaw-worktree/build-p0/`，可用 `WARSAW_OUT` 指定其他輸出根目錄。建置不會執行 kexec。
+2. 切換前確認實機授權及 DroidVM 已停止。使用 Warsaw 唯讀 UFS 設定，預留實體電源鍵恢復手段。Windows 直連 AuxiliaryOS USB 時保留本機 ADB，避免經 USBIP 重新綁定。先核對機型、序號及可用 RAM，至少預留兩份鏡像與 EFI 執行空間。
+   Linux 載入範例如下。此命令僅載入，切換仍須另外核實授權、DroidVM 停止狀態、記憶體掃描、SMMU 和 mtdoops。低碎片配置捨棄部分可用 RAM，實際容量隨 Android 狀態改變。
 
    ```sh
-   AUXBUILD=build-p0 RECLAIM=0 MODARGS="wdt_bite_ms=40000 full_mem_min_pages=8192" PANIC=10 AUXARGS="arm_smmu.handoff=1 efi_trace_errors" out/warsaw/scripts/kexec-run.sh auxos
+   AUXBUILD=build-p0 RECLAIM=0 MODARGS="wdt_bite_ms=40000 full_mem_min_pages=8192" PANIC=10 AUXARGS="arm_smmu.handoff=1" out/warsaw-worktree/scripts/kexec-run.sh auxos
    ```
 
 3. 在 Windows 開發機的 `D:\winufs\p0` 執行以下命令。腳本核對主機摘要、AuxOS 身分、root 和 tmpfs，傳送到獨立私有目錄，回讀驗證後只建立唯讀 loop。
 
 ```powershell
-.\stage-p0-ram.ps1 -Serial PHONE-SERIAL -Image .\rescue-7a558e2f.img -Sha256 7a558e2f2f104f4337586a819445d619e1d285323830e4d59a1b949f59951e0e
+.\stage-p0-ram.ps1 -Serial $env:WINUFS_SERIAL -Image .\rescue.img -Sha256 $env:EXPECTED_SHA256
 ```
 
 若 AuxOS 出現 `initrd is outside available memory`，先確認 ADB 已授權。可從同一份建置複製 `out/p0/p0-copy` 到 Windows 開發目錄，核對工具摘要後加上 `-CopyTool .\p0-copy`。工具只放在該輪私有 tmpfs 目錄。
 
-4. 依輸出的實際名稱確認整顆 loop 和 ESP 的 RO 均為 1。以下僅為首次實測的裝置及 Runtime 編號。逐步核對，不使用預設 Runtime，禁止代入實體 UFS 裝置。
+4. 依輸出的實際名稱確認整顆 loop 和 ESP 的 RO 均為 1。以下使用範例裝置及 Runtime 編號。逐步核對，不使用預設 Runtime，禁止代入實體 UFS 裝置。
 
 ```sh
 mkdir -p /mnt/esp
@@ -68,18 +70,11 @@ mount -t vfat -o ro /dev/loop01 /mnt/esp
 ls /mnt/esp/EFI/Boot
 efi create --pages 4096 --execution native --handoff kexec --boot-disk loop0
 efi info 2
+# KDNET 請在此改用 USB 交接流程。
 efi run --runtime 2 /mnt/esp/EFI/Boot/bootaa64.efi
 ```
 
 手機 USB 在交接時可能消失。AuxOS 的 `watchdog_handoff_stop` 也會停止監看計時器，需預留實體電源鍵恢復手段。Android 恢復後唯讀擷取 `/data/vendor/diag/last_kmsg` 和 `last_hyplog`，確認識別碼、時間和本次 EFI 映射吻合。USB 斷開不足以證明 Windows 啟動。
-
-### 僅供 P0 一次性交接診斷
-
-使用獨立的新建置目錄，執行 `P0_PROBE=1 scripts/build-warsaw-p0.sh /path/to/adbkey.pub`，改選 `AUXBUILD=build-probe`。僅在同意中斷 Android 並自動重啟的單次測試中，於上述 AUXARGS 附加 `p0_watchdog_run=<唯一非零十進位 uint32>`。未指定編號時維持正常停止看門狗的行為。
-
-[KDNET USB 偵錯](kdnet.md)使用獨立的 WinPE 副本。診斷版指定非零編號時，Gunyah 看門狗設定為 30 秒。若使用 USB debug yield，交出 USB 後 95 秒仍在 AuxOS 時，監控執行緒將停止餵狗。在指定 RAM loop 的 EFI kexec commit 階段會最後餵狗一次。即使 Windows 正常啟動，也可能被重置。**禁止用於持久化或可寫磁碟測試。**
-
-Android 恢復後，在主機私有目錄保存本次轉存，使用 `python3 scripts/check-p0-log.py <編號> <last_kmsg 路徑>`。工具只讀取最後一次 kexec 之後的對應標記，匹配成功只代表本次 USB 交接請求或 EFI commit 有紀錄。核對後續各行，勿從檔案修改時間或舊看門狗紀錄推斷啟動結果。
 
 ## 開發主機離線製作
 
@@ -90,7 +85,7 @@ Android 恢復後，在主機私有目錄保存本次轉存，使用 `python3 sc
 5. WinPE 將工具和測試清單放進 WIM，透過 Startnet.cmd 保留 wpeinit 並自動執行對應階段。可將完整套件另存於 `X:\Drivers` 供 drvload 臨時診斷。RAM 內變更重啟後消失，不能依賴 EFI RAM 磁碟在 Windows 接管後仍可見。
 6. 提交並卸載映像，重新唯讀掛載核對套件、服務和啟動檔案。記錄映像雜湊、WIM 索引、驅動版本及 storufs 處置結果。Android 還在運行時透過 ADB 傳入 RAM 啟動所需檔案並核對雜湊。更新或重製映像後重新檢查。
 
-## 無人值守驗收與回收
+## 無人值守驗收與回收設計（待實作）
 
 - AuxOS 產生本次識別碼，記錄交接前最後階段。Windows 早期記錄器與 WinPE 自動測試依序回報啟動、PnP 綁定、實際載入模組、測試結果及結束標記。若未進入 WinPE，依最後有效階段定位，不能視作成功。
 - 首選在平台保留且兩端均排除分配的 RAM 區域保存有界日誌。先驗證韌體、AuxOS、Windows 與 Android 對該區的保留和可見性，避免覆蓋既有 ramoops。記錄識別碼、序號、長度和校驗值。不得記錄 PIN、金鑰或檔案明文。

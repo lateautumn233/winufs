@@ -1,10 +1,10 @@
 # 儲存權限與開機交接
 
-[主計畫](plan.md) · [進度](progress.md) · [問題](issues.md)
+[主計畫](plan.md) · [進度](records/progress.md) · [問題](records/issues.md)
 
-## 已完成的 AuxOS 讀取邊界
+## AuxOS 讀取邊界
 
-AuxOS 已在 SM8750 實機以 `qcom_ufs.readonly=1` 完成 metadata、DE、CE user0、F2FS 檔名和檔案內容的只讀解密。這些 keyring、ICE slot 和 F2FS inode 狀態屬於 AuxOS 執行期，不能假定 Windows 接管後仍有效。
+使用 `qcom_ufs.readonly=1` 保持 UFS 唯讀。AuxOS 的 keyring、ICE slot 和 F2FS inode 狀態僅在其執行期有效，Windows 接管後需自行初始化。
 
 新版 `qcom-qtee/metadata.c` 使用唯讀 `/android-data` 掛載，DE 就緒後由特權使用者空間另行請求 CE。Windows 啟動不依賴該請求。禁止將 PIN 或明文金鑰放入命令列、交接資料或日誌。
 

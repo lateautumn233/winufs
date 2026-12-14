@@ -2,13 +2,13 @@
 
 目標是在 Warsaw 上由 AuxOS 啟動 ARM64 Windows，最終讓 Windows 透過 `winf2fs` 讀寫 Android userdata 裡的 `/data/win.vhdx`。啟動僅依賴 metadata 和 DE，不要求 CE 解鎖或輸入 PIN。
 
-[進度](progress.md) · [問題](issues.md) · [儲存與交接設計](storage.md) · [SM8750 平台](sm8750.md)
+[進度](records/progress.md) · [問題](records/issues.md) · [儲存與交接設計](storage.md) · [SM8750 平台](sm8750.md)
 
-A0 是 AuxOS 唯讀參考基準，涵蓋 UFS、metadata、DE 和 F2FS。歷史 CE 測試另記於[進度](progress.md)。Windows 按 P0 至 P5 依序獨立驗收。**全階段禁止修改 Android 任何實體分割區表，包括主、備 GPT 及保護 MBR。** Android 僅透過現有檔案系統暫存映像。P0 至 P2 在 AuxOS 和 Windows 中保持實體 UFS 唯讀。
+A0 是 AuxOS 唯讀參考基準，涵蓋 UFS、metadata、DE 和 F2FS。歷史 CE 測試另記於[進度](records/progress.md)。Windows 按 P0 至 P5 依序獨立驗收。**全階段禁止修改 Android 任何實體分割區表，包括主、備 GPT 及保護 MBR。** Android 僅透過現有檔案系統暫存映像。P0 至 P2 在 AuxOS 和 Windows 中保持實體 UFS 唯讀。
 
 ## P0　離線製作映像、從 RAM 啟動 WinPE 並回收日誌
 
-由 `~/Project/kexec-win` 整合 `~/kexec` 的 Warsaw 平台和 Windows EFI 啟動流程。Android 將 `rescue.img` 存在 `/data/winufs/`，AuxOS 從唯讀 `/android-data/winufs/` 完整複製到 RAM。核對摘要後，以唯讀 loop 掛載 RAM 映像內的 ESP，啟動 ARM64 WinPE。交接前停止實體 UFS I/O，Windows 不依賴 userdata、winufs 或 VHDX。
+由 `~/Project/winufs/AuxiliaryOS` 整合 `~/kexec` 的 Warsaw 平台和 Windows EFI 啟動流程。Android 將 `rescue.img` 存在 `/data/winufs/`，AuxOS 從唯讀 `/android-data/winufs/` 完整複製到 RAM。核對摘要後，以唯讀 loop 掛載 RAM 映像內的 ESP，啟動 ARM64 WinPE。交接前停止實體 UFS I/O，Windows 不依賴 userdata、winufs 或 VHDX。
 
 依[離線映像與日誌流程](offline.md)製作獨立救援及測試 WIM。先排除內建 `storufs`，再驗證離線驅動注入流程。救援映像保持無 UFS 驅動接管。若唯讀掛載不可用，可由開發機透過 AuxOS ADB 直接傳到 tmpfs，再核對完整副本。這條路徑僅驗證 P0，I11、I15 仍須獨立驗收。交接後 Windows 端不依賴網路、鍵盤或 USB。
 
@@ -21,6 +21,8 @@ A0 是 AuxOS 唯讀參考基準，涵蓋 UFS、metadata、DE 和 F2FS。歷史 C
 **驗收**　重複讀取摘要與 AuxOS 基準一致，並通過並行讀、逾時、控制器重置和拒絕寫入測試。
 
 ## P2　Windows 唯讀解密 userdata 並讀取 F2FS
+
+實作分層、金鑰邊界與驗證次序見 [P2 加密設計](p2-fscrypt.md)。
 
 Windows 端需要重建自己的 F2FS fscrypt 和 ICE 讀取上下文，不能假定 AuxOS 的 keyring、ICE 槽號或 DMA 狀態跨越 ExitBootServices 保留。先核對 metadata 解密後的 F2FS superblock、checkpoint 和根目錄，再以同一份非敏感 DE 測試檔比對跨區塊隨機讀和完整摘要。
 

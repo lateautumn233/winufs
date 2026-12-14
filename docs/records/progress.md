@@ -1,6 +1,18 @@
 # 驗證進度
 
-[主計畫](plan.md) · [問題](issues.md) · [儲存設計](storage.md)
+[主計畫](../plan.md) · [問題](issues.md) · [儲存設計](../storage.md)
+
+## 第 28 輪測試 DWC3 KDNET TX FIFO
+
+`1797173927` 使用增加 EP1 IN TX FIFO 設定的診斷版。EFI handoff 前記錄 `ram=3462`、`mdw=8`、`GTXFIFOSIZ(0)=0x43`、`GTXFIFOSIZ(1)=0x438105`，表示 FIFO 1 已設定。EFI service 計數仍為 11，最後一次是已返回的 service 132；ELR/LR 與第 27 輪相同，返回 RVA 為 `0x53980`。直到 USB probe 在 256.739 秒逾時，DWC3 樣本均為 `eps=0 events=0`。Windows 主機未出現 KDNET/EEM 網卡，仍只看到 Android ADB 介面；`ucx28.txt` 為空。Android 已恢復，並已回收本輪核心、Hypervisor 和 AuxOS 日誌。
+
+IDA 對照本輪所用 `bootaa64.efi` 確認 RVA `0x53980` 是 `EfiPrintfArgList` 中 `ConsoleOut->OutputString` 間接呼叫後的返回位址。該函式在呼叫輸出前執行 `BlpArchSwitchContext(1)`，輸出返回後下一步執行 `BlpArchSwitchContext(0)`。日誌的 service 132 返回標記與這個位置相符。這使返回後的 context 切換值得優先觀測，但仍沒有直接證據證明它停滯。
+
+這次 FIFO 修正沒有推進到 USB 端點建立或 Windows 接管，因此仍不能判定 FIFO 設定是否是有效因素或錯誤是否只在 FIFO。目前證據將診斷重點留在 EFI service 返回後的 Windows Boot Manager 路徑。尚無 ResetSystem 或 ExitBootServices 記錄，也沒有 WinPE/KDNET 成功證據。此輪程式碼仍未修復問題，無修復提交。
+
+為了讓下一次測試能觀察 EFI service 以外的執行進度，診斷補丁現會每秒記錄最近一次 EL1 原生執行的進入 PC，以及退出原因、PC、PSTATE、ESR、FAR 和向量。此變更已套用檢查及 AuxOS 定向建置通過，產物位於 `out/warsaw/build-warsaw/kernel.kern`。尚未部署或實機驗證，不能視為修復。
+
+後續修正將 native 進入標記移到 `efi_native_run()` 中、CPU0 綁定和 native frame 載入完成之後，排除 `EAGAIN` 重試造成的假進入計數。新的建置於 23:43 完成，符號表包含 `watchdog_p0_native_enter_sample`、`watchdog_p0_native_exit_sample` 和 `efi_native_run`。仍未部署，這是診斷改進，不是功能修復。
 
 ## 第 27 輪將 EFI caller LR 對映到 bootaa64.efi
 
@@ -55,7 +67,7 @@ caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub�
 
 - 第十七次 `1797157673` 暫設主機標頭為 EEM。80 筆啟用後取樣均為 `in=30106`，首個 TRB 的 hwo、type、remaining 和 status 都是零。不能由此推定整個傳輸環為空。四段 EEM 的八筆 Bulk IN 完成均為零位元組，排除 Android 回來後的 ADB 流量。ExitBootServices 耗時 989 ms，KD 仍等待連線。主機已恢復 Auto，Android 開機完成。
 
-- 使用[獨立偵錯映像](kdnet.md)，來源是 Windows 11 25H2 ARM64 v2 的 WinPE 索引 1。離線檢查 `kdnet.dll` 26100.7705、`kd_8003_5143.dll` 26100.7309、`winload.efi` 26100.8036。從提交後的 WIM 取出 SYSTEM，確認 storufs Start=4。原 BYDJ 副本保持原樣。
+- 使用[獨立偵錯映像](../kdnet.md)，來源是 Windows 11 25H2 ARM64 v2 的 WinPE 索引 1。離線檢查 `kdnet.dll` 26100.7705、`kd_8003_5143.dll` 26100.7309、`winload.efi` 26100.8036。從提交後的 WIM 取出 SYSTEM，確認 storufs Start=4。原 BYDJ 副本保持原樣。
 - 第六次沒有可匹配的新日誌。第七次在 USB 交接前增加期限，取得 DWC3 停止逾時紀錄。第八次使用 `6bda573` 排空端點與事件後，成功交給 EFI。主機讀取裝置描述符失敗，AuxOS 回報 SID 0x40 的兩次 SMMU 轉譯故障。
 - 第九次 `1797106995` 使用 `e3ae8a0`，Windows 主機成功枚舉 `045E:064D`，取得 169.254.3.4/16。第十次 `1797107304` 使用 `153e0c4`，確認一致性屬性與重複交接修正，已無先前的 context 49 釋放錯誤。
 - 第十一次 `1797107780` 開啟 bootmgr 和 winload 的 bootdebug，核心 debug 維持開啟。USB 交出約一秒後 EEM 已枚舉。95 秒期限未觸發，交接保留 30 秒看門狗。EFI 曾回報 busy 及未識別載入器，後續重試完成裝置停止和 Runtime 啟用，ExitBootServices 耗時 977 ms。主機 RX 仍為零，kd.exe 等待連線，未驗證 Windows 核心接管。
@@ -74,7 +86,7 @@ caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub�
 
 ## 2026-12-13　Warsaw RAM EFI 實測
 
-- AuxOS 基線升至 `6e7366f80`，在隔離工作樹套用 [Warsaw 補丁](../auxos/warsaw-winpe.patch)。舊版 A0 成績保留。新版既有紀錄 `auxlog-1213-012524` 顯示 de-system 成功後開啟 `misc/vold/user_keys/de/0` 回傳 2。未證明目前的 DE 掛載，未啟用額外 KeyMint 查詢。
+- AuxOS 基線升至 `6e7366f80`，在隔離工作樹套用 當時的 Warsaw 補丁。舊版 A0 成績保留。新版既有紀錄 `auxlog-1213-012524` 顯示 de-system 成功後開啟 `misc/vold/user_keys/de/0` 回傳 2。未證明目前的 DE 掛載，未啟用額外 KeyMint 查詢。
 - 第一次記憶體掃描有 8913 段，截為 3000 段後仍超過 AuxOS 實體映射容量並 panic。第二次可進入 AuxOS，Windows ADB 未授權，監看計時器重置手機。
 - 第三次使用開發機 ADB 公鑰與 Gunyah watchdog supervisor。確認唯讀防護在 UFS 探測前啟用，辨識 6 個 LU。未掛載 userdata。Windows USB 直傳 1138753536 位元組至 tmpfs，耗時 50.963 秒。`p0-copy` 回讀 SHA-256 一致，唯讀 loop0 和 FAT32 loop01 掛載成功。
 - EFI Runtime 2 使用 native、4096 頁、kexec，僅選 loop0。ACPI 產生 36 個物件，bootaa64.efi 回報 I17。未證明 ExitBootServices 或 WinPE，回到 Android 後繼續診斷。無實體分割區表變更。
@@ -82,7 +94,7 @@ caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub�
 
 ## 2026-12-13　指定 Windows 開發機
 
-已指定 `user@debug-host` 的 `D:\winufs` 作為 Windows 開發目錄，詳見[開發機設定](offline.md#windows-開發機)。後續已確認可透過 SSH 使用 DISM。
+已指定 偵錯主機（`$WINUFS_HOST`）的 `D:\winufs` 作為 Windows 開發目錄，詳見[開發機設定](../offline.md#windows-開發機)。後續已確認可透過 SSH 使用 DISM。
 
 ## 2026-12-13　P0 救援映像已暫存，尚未進入實機 WinPE
 
@@ -94,7 +106,7 @@ caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub�
 
 ## 2026-12-13　補充離線調試驗收
 
-新增[離線映像與日誌流程](offline.md)和 I12–I14。此項為驗收規劃，實際結果見上方 P0 紀錄。
+新增[離線映像與日誌流程](../offline.md)和 I12–I14。此項為驗收規劃，實際結果見上方 P0 紀錄。
 
 ## 2026-12-13　AuxOS 只讀解密已完成
 
@@ -126,8 +138,8 @@ caller LR 是 EFI 映像內的返回位置候選，ELR 位於 EFI service stub�
 |---|---|---|
 | A0 AuxOS DE/CE/F2FS 只讀 | 舊版已完成 | 新版 I11 待複驗 |
 | P0 RAM WinPE | 已到 EL1 跳轉前，I18 開放 | Windows 核心接手、WinPE 啟動和日誌 |
-| P1 Windows 唯讀 UFS | 待驗收 | `winufs.sys` 實機枚舉與 I/O |
-| P2 Windows 唯讀解密 F2FS | 待驗收 | Windows 端 keyring、ICE 和 DUN |
+| P1 Windows 唯讀 UFS | 控制器與六個 LUN 已啟動；依使用者指示略過剩餘 I/O 驗收，階段未通過 | 重複讀、並行、逾時、重設及拒寫未測 |
+| P2 Windows 唯讀解密 F2FS | 尚未實作，已開始源碼盤點 | Windows fscrypt、UFS ICE 與 DUN 讀取上下文 |
 | P3 winf2fs 受限讀寫 | 待驗收 | 授權介面與失效處理 |
 | P4 `/data/win.vhdx` 持久化 | 待驗收 | F2FS 一致性與重啟保留 |
 | P5 VHDX 開機 | 待驗收 | Windows 系統卷和跨重啟資料 |
