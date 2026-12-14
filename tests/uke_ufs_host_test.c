@@ -5,6 +5,7 @@
 #include "../src/uke_ufs_hw.h"
 #include "../src/uke_ufs_codec.h"
 #include "../src/uke_ufs_crypto.h"
+#include "../src/uke_ufs_ice.h"
 
 static unsigned int checks;
 #define CHECK(condition) do { assert(condition); ++checks; } while (0)
@@ -129,6 +130,280 @@ static void test_crypto(void) {
         CHECK(UkeUfsCryptoForCdb(&t, 0u, r16, 16u, 4u * 4096u, &cci, &dun) == 0);         /* far past it */
         CHECK(UkeUfsCryptoForCdb(&t, 1u, r10, 10u, 8u * 4096u, &cci, &dun) == 0);
     }
+}
+
+/* ---- simulated secure world: SHM bridges, ES ICE calls, call-availability ---- */
+#define TZ_PHYS 0x88000000ull
+static struct tz {
+    uint8_t* mem;               /* the shared area, seen at TZ_PHYS */
+    uint64_t bridge;            /* active bridge handle (0 = none) */
+    uint64_t bridgeBase, bridgeSize;
+    uint64_t nextHandle;
+    unsigned calls, interrupts, busy, sleepOnce, failDelete, ms;
+    int64_t setKeyRet;
+    uint8_t slotKey[64][100];
+    uint8_t slotSet[64];
+    uint32_t lastFn;
+} tz;
+
+static uint8_t* tz_map(uint64_t pa, uint64_t len) {
+    /* the secure world only touches memory inside the active bridge */
+    if (!tz.bridge || pa < tz.bridgeBase || pa + len > tz.bridgeBase + tz.bridgeSize) {
+        return NULL;
+    }
+    return tz.mem + (pa - TZ_PHYS);
+}
+
+static void tz_smc(void* ctx, const uint64_t a[8], uint64_t r[4]) {
+    uint32_t fn = (uint32_t)a[0] & 0xFFFFu;
+    (void)ctx;
+    tz.calls++;
+    r[0] = r[1] = r[2] = r[3] = 0u;
+    if (a[0] <= 1u) {                            /* resume after INTERRUPTED */
+        fn = tz.lastFn;
+    } else {
+        CHECK(((uint32_t)a[0] >> 24) == ((1u << 6) | UKE_SCM_SIP_OWNER));   /* std call, SMC64, SIP */
+        tz.lastFn = fn;
+    }
+    if (tz.interrupts) {
+        tz.interrupts--;
+        r[0] = UKE_SCM_RET_INTERRUPTED;
+        return;
+    }
+    if (tz.sleepOnce) {
+        tz.sleepOnce = 0;
+        r[0] = UKE_SCM_RET_WAITQ_SLEEP;
+        return;
+    }
+    if (tz.busy) {
+        tz.busy--;
+        r[0] = (uint64_t)(int64_t)UKE_SCM_RET_EBUSY_V2;
+        return;
+    }
+    switch (fn) {
+    case (UKE_SCM_SVC_INFO << 8) | UKE_SCM_INFO_IS_CALL_AVAIL:
+        r[1] = (a[2] & 0xFF00u) == (UKE_SCM_SVC_ES << 8) || (a[2] & 0xFF00u) == (UKE_SCM_SVC_MP << 8);
+        break;
+    case (UKE_SCM_SVC_MP << 8) | UKE_SCM_MP_SHM_BRIDGE_CREATE:
+        CHECK((a[1] & 0xFu) == 4u && a[2] == a[3] && (a[2] & 0xFFFu) == UKE_SCM_PERM_RW);
+        /* size | one VM in the flags, owner VM HLOS */
+        CHECK(a[5] == UKE_SCM_VMID_HLOS && (a[4] & 0xFFFu) == (1u << UKE_SCM_SHM_NUM_VM_SHIFT));
+        CHECK(!tz.bridge);
+        tz.bridge = ++tz.nextHandle;
+        tz.bridgeBase = a[2] & ~0xFFFull;
+        tz.bridgeSize = a[4] & ~0xFFFull;
+        r[2] = tz.bridge;
+        break;
+    case (UKE_SCM_SVC_MP << 8) | UKE_SCM_MP_SHM_BRIDGE_DELETE:
+        CHECK(a[2] == tz.bridge);
+        if (tz.failDelete) {
+            r[0] = (uint64_t)-1;
+            break;
+        }
+        tz.bridge = 0;
+        break;
+    case (UKE_SCM_SVC_ES << 8) | UKE_SCM_ES_SET_ICE_KEY_V2: {
+        /* 6 arguments: x2..x4 = slot, buffer, size; x5 -> extended arguments 3..5 */
+        const uint8_t* ext = tz_map(a[5], 24u);
+        const uint8_t* key = tz_map(a[3], a[4]);
+        CHECK((a[1] & 0xFu) == 6u && ((a[1] >> 6) & 3u) == UKE_SCM_RW);
+        if (!ext || !key || a[4] != 100u || a[2] >= 64u) {
+            r[0] = (uint64_t)-2;
+            break;
+        }
+        for (int i = 0; i < 24; ++i) {
+            CHECK(ext[i] == 0u);
+        }
+        if (tz.setKeyRet) {
+            r[0] = (uint64_t)tz.setKeyRet;
+            break;
+        }
+        memcpy(tz.slotKey[a[2]], key, 100u);
+        tz.slotSet[a[2]] = 1u;
+        break;
+    }
+    case (UKE_SCM_SVC_ES << 8) | UKE_SCM_ES_CLEAR_ICE_KEY:
+        if (a[2] >= 64u) {
+            r[0] = (uint64_t)-2;
+            break;
+        }
+        tz.slotSet[a[2]] = 0u;
+        memset(tz.slotKey[a[2]], 0, 100u);
+        break;
+    case (UKE_SCM_SVC_ES << 8) | UKE_SCM_ES_DERIVE_SW_SECRET: {
+        const uint8_t* in = tz_map(a[2], a[3]);
+        uint8_t* out = tz_map(a[4], a[5]);
+        if (!in || !out || a[3] != 100u || a[5] != 32u || a[4] < a[2] + a[3]) {
+            r[0] = (uint64_t)-2;
+            break;
+        }
+        for (int i = 0; i < 32; ++i) {
+            out[i] = (uint8_t)(in[i] ^ in[i + 32] ^ 0x5Au);
+        }
+        break;
+    }
+    default:
+        r[0] = (uint64_t)-4;
+    }
+}
+
+static void tz_sleep(void* ctx, uint32_t ms) {
+    (void)ctx;
+    tz.ms += ms;
+}
+
+/* ---- ICE register model ---- */
+static struct icem {
+    uint32_t regs[0x18000 / 4];
+    unsigned bistPolls;         /* BIST busy for this many status reads */
+    int hwkmBeforeLegacyOff;    /* HWKM touched while still in legacy mode */
+    uint32_t cfgMask;           /* bits that stick in CRYPTOCFG */
+} icem;
+
+static uint32_t ice_rd(void* ctx, uint32_t off) {
+    (void)ctx;
+    if (off >= UKE_ICE_HWKM && (icem.regs[UKE_ICE_REG_CONTROL / 4] & UKE_ICE_LEGACY_MODE)) {
+        icem.hwkmBeforeLegacyOff = 1;
+    }
+    if (off == UKE_ICE_REG_BIST_STATUS && icem.bistPolls) {
+        icem.bistPolls--;
+        return UKE_ICE_BIST_BUSY;
+    }
+    return icem.regs[off / 4];
+}
+
+static void ice_wr(void* ctx, uint32_t off, uint32_t v) {
+    (void)ctx;
+    if (off >= UKE_ICE_HWKM && (icem.regs[UKE_ICE_REG_CONTROL / 4] & UKE_ICE_LEGACY_MODE)) {
+        icem.hwkmBeforeLegacyOff = 1;
+    }
+    if (off >= 0x4040u && off < 0x4040u + 0x80u * 64u) {
+        v &= icem.cfgMask;
+    }
+    icem.regs[off / 4] = v;
+}
+
+static void ice_delay(void* ctx, uint32_t us) {
+    (void)ctx;
+    (void)us;
+}
+
+static void test_scm_ice(void) {
+    static uint8_t area[UKE_SCM_SHM_SIZE];
+    UKE_SCM_OPS ops = {NULL, tz_smc, tz_sleep};
+    UKE_SCM_SHM shm = {area, TZ_PHYS, 0};
+    UKE_ICE_IO io = {NULL, ice_rd, ice_wr, ice_delay};
+    UKE_ICE ice;
+    uint8_t key[100], secret[32];
+    uint64_t res[3];
+    uint32_t hwkm;
+
+    memset(&tz, 0, sizeof(tz));
+    tz.mem = area;
+    for (int i = 0; i < 100; ++i) {
+        key[i] = (uint8_t)(i * 7 + 1);
+    }
+    CHECK(UkeScmFunctionId(UKE_SCM_SVC_ES, UKE_SCM_ES_SET_ICE_KEY_V2, 0) == 0x42001005u);
+    CHECK(UkeScmFunctionId(UKE_SCM_SVC_INFO, UKE_SCM_INFO_IS_CALL_AVAIL, 1) == 0xC2000601u);
+    CHECK(UKE_SCM_ARGINFO(6, UKE_SCM_VAL, UKE_SCM_RW, 0, 0, 0, 0) == 0x86u);
+    CHECK(UkeScmIsAvailable(&ops, UKE_SCM_SVC_ES, UKE_SCM_ES_SET_ICE_KEY_V2));
+    CHECK(!UkeScmIsAvailable(&ops, 0x30u, 1u));
+
+    /* INTERRUPTED is resumed, EBUSY retried with a 30 ms back-off, WAITQ sleep fails closed */
+    tz.interrupts = 3;
+    CHECK(UkeScmIsAvailable(&ops, UKE_SCM_SVC_ES, UKE_SCM_ES_DERIVE_SW_SECRET));
+    tz.busy = 2;
+    CHECK(UkeScmIsAvailable(&ops, UKE_SCM_SVC_ES, UKE_SCM_ES_DERIVE_SW_SECRET) && tz.ms == 60u);
+    tz.busy = 30;
+    CHECK(UkeScmCall(&ops, NULL, UKE_SCM_SVC_INFO, 1, UKE_SCM_ARGINFO(1, 0, 0, 0, 0, 0, 0),
+                     (const uint64_t[]){0}, 0, res) == UKE_SCM_EBUSY);
+    tz.busy = 0;
+    tz.sleepOnce = 1;
+    CHECK(UkeScmCall(&ops, NULL, UKE_SCM_SVC_INFO, 1, UKE_SCM_ARGINFO(1, 0, 0, 0, 0, 0, 0),
+                     (const uint64_t[]){0}, 0, res) == UKE_SCM_ESLEEP);
+    CHECK(UkeScmCall(&ops, NULL, UKE_SCM_SVC_ES, 5, UKE_SCM_ARGINFO(6, 0, 0, 0, 0, 0, 0),
+                     (const uint64_t[6]){0}, 1, res) == UKE_SCM_EINVAL);       /* > 4 args need the area */
+
+    /* wrapped key: only reachable through the bridge, area zeroed and bridge gone afterwards */
+    CHECK(UkeScmIceSetKey(&ops, &shm, 12u, key, 100u) == UKE_SCM_OK);
+    CHECK(tz.slotSet[12] && !memcmp(tz.slotKey[12], key, 100u) && !tz.bridge);
+    {
+        uint8_t any = 0u;
+        for (unsigned i = 0; i < sizeof(area); ++i) {
+            any |= area[i];
+        }
+        CHECK(any == 0u);
+    }
+    CHECK(UkeScmIceSetKey(&ops, &shm, 12u, key, 99u) == UKE_SCM_EINVAL);
+    tz.setKeyRet = -1;
+    CHECK(UkeScmIceSetKey(&ops, &shm, 14u, key, 100u) == UKE_SCM_EIO && !tz.slotSet[14] && !tz.bridge);
+    tz.setKeyRet = 0;
+    CHECK(UkeScmIceClearKey(&ops, 12u) == UKE_SCM_OK && !tz.slotSet[12]);
+
+    /* derive: 32 bytes back, zeroed on failure */
+    CHECK(UkeScmDeriveSwSecret(&ops, &shm, key, 100u, secret) == UKE_SCM_OK);
+    CHECK(secret[0] == (uint8_t)(key[0] ^ key[32] ^ 0x5Au) && secret[31] == (uint8_t)(key[31] ^ key[63] ^ 0x5Au));
+    tz.sleepOnce = 1;
+    CHECK(UkeScmDeriveSwSecret(&ops, &shm, key, 100u, secret) == UKE_SCM_ESLEEP && !secret[0] && !tz.bridge);
+
+    /* a failed bridge delete retains the area for good */
+    tz.failDelete = 1;
+    CHECK(UkeScmIceSetKey(&ops, &shm, 16u, key, 100u) == UKE_SCM_ERETAINED && shm.Retained);
+    tz.failDelete = 0;
+    tz.bridge = 0;
+    CHECK(UkeScmIceSetKey(&ops, &shm, 16u, key, 100u) == UKE_SCM_EINVAL);
+    shm.Retained = 0;
+    memset(area, 0, sizeof(area));
+
+    /* ICE: version gate, fuses, span */
+    memset(&icem, 0, sizeof(icem));
+    icem.cfgMask = 0xFFFFFFFFu;
+    icem.regs[UKE_ICE_REG_VERSION / 4] = 0x03020000u;              /* 3.2.0: HWKM v1 only */
+    CHECK(UkeIceProbe(&ice, &io, 0x18000u) == UKE_ICE_ENOTSUP);
+    icem.regs[UKE_ICE_REG_VERSION / 4] = 0x04000000u;
+    CHECK(UkeIceProbe(&ice, &io, UKE_ICE_MIN_LENGTH - 4u) == UKE_ICE_ENOTSUP);
+    icem.regs[UKE_ICE_REG_FUSE_SETTING / 4] = 0x2u;
+    CHECK(UkeIceProbe(&ice, &io, 0x18000u) == UKE_ICE_ENOTSUP);
+    icem.regs[UKE_ICE_REG_FUSE_SETTING / 4] = 0u;
+    CHECK(UkeIceProbe(&ice, &io, 0x18000u) == UKE_ICE_OK && ice.Supported);
+
+    /* enable: legacy mode off before HWKM, BIST wait, HWKM registers, version 2.x */
+    icem.regs[UKE_ICE_REG_CONTROL / 4] = UKE_ICE_LEGACY_MODE;
+    icem.regs[UKE_ICE_REG_HWKM_VERSION / 4] = 0x02010000u;
+    icem.regs[UKE_ICE_REG_HWKM_TZ_KM_STATUS / 4] = UKE_ICE_HWKM_V2_READY;
+    icem.bistPolls = 3;
+    CHECK(UkeIceTranslateSlot(&ice, 1u, &hwkm) == UKE_ICE_ENOTREADY);
+    CHECK(UkeIceEnable(&ice) == UKE_ICE_OK && ice.Ready && !icem.hwkmBeforeLegacyOff);
+    CHECK(icem.regs[UKE_ICE_REG_ADVANCED_CONTROL / 4] == (UKE_ICE_LOW_POWER_ENABLE | UKE_ICE_OPTIMIZATION_ENABLE));
+    CHECK(icem.regs[UKE_ICE_REG_HWKM_TZ_KM_CTL / 4] == UKE_ICE_HWKM_DISABLE_CRC);
+    CHECK(icem.regs[UKE_ICE_REG_HWKM_BBAC0 / 4 + 4] == 0xFFFFFFFFu && ice.KmStatus == UKE_ICE_HWKM_V2_READY);
+    CHECK(UkeIceTranslateSlot(&ice, 3u, &hwkm) == UKE_ICE_OK && hwkm == 6u);
+    icem.regs[UKE_ICE_REG_HWKM_VERSION / 4] = 0x02000001u;            /* IP 2.0: HWKM slots start at 10 */
+    CHECK(UkeIceEnable(&ice) == UKE_ICE_OK);
+    CHECK(UkeIceTranslateSlot(&ice, 3u, &hwkm) == UKE_ICE_OK && hwkm == 16u);
+    icem.bistPolls = 1000;
+    CHECK(UkeIceEnable(&ice) == UKE_ICE_ETIMEOUT && !ice.Ready);
+    icem.bistPolls = 0;
+    icem.regs[UKE_ICE_REG_HWKM_VERSION / 4] = 0x01000000u;
+    CHECK(UkeIceEnable(&ice) == UKE_ICE_ENOTSUP && !ice.Ready);
+    icem.regs[UKE_ICE_REG_HWKM_VERSION / 4] = 0x02010000u;
+    CHECK(UkeIceEnable(&ice) == UKE_ICE_OK);
+
+    /* program: slot disabled during the secure call, then AES-256-XTS / 4 KiB enabled and read back */
+    CHECK(UkeIceProgramKey(&ice, &ops, &shm, 1u, key, 100u) == UKE_ICE_OK);
+    CHECK(tz.slotSet[2] && icem.regs[UKE_ICE_REG_CRYPTOCFG(1) / 4] == (UKE_ICE_CFG_ENABLE | (3u << 8) | 8u));
+    tz.setKeyRet = -2;
+    CHECK(UkeIceProgramKey(&ice, &ops, &shm, 2u, key, 100u) == UKE_SCM_EINVAL);
+    CHECK(icem.regs[UKE_ICE_REG_CRYPTOCFG(2) / 4] == 0u);
+    tz.setKeyRet = 0;
+    icem.cfgMask = 0x7FFFFFFFu;                                         /* enable bit does not stick */
+    CHECK(UkeIceProgramKey(&ice, &ops, &shm, 3u, key, 100u) == UKE_ICE_EIO);
+    icem.cfgMask = 0xFFFFFFFFu;
+    CHECK(UkeIceProgramKey(&ice, &ops, &shm, 400u, key, 100u) == UKE_ICE_EINVAL);
+    CHECK(UkeIceEvictKey(&ice, &ops, 1u) == UKE_ICE_OK && !tz.slotSet[2]);
+    CHECK(icem.regs[UKE_ICE_REG_CRYPTOCFG(1) / 4] == 0u);
+    UkeIceInvalidate(&ice);
+    CHECK(UkeIceProgramKey(&ice, &ops, &shm, 1u, key, 100u) == UKE_ICE_ENOTREADY);
 }
 
 int main(void) {
@@ -623,6 +898,7 @@ int main(void) {
     CHECK(!UkeUfsIsWriteAllowed(0u, 0u, (const uint8_t[]){0x7Fu}, 1u, 0u,
                                 UFS_UKE_WINDOWS_FIRST, UFS_UKE_WINDOWS_LAST));
     test_crypto();
+    test_scm_ice();
     printf("UKE_UFS_HOST_TEST=PASS (%u assertions passed)\n", checks);
     return 0;
 }

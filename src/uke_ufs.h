@@ -37,6 +37,7 @@ FORCEINLINE VOID UkeUfsMemBarrier(VOID) {
 #include "uke_ufs_hw.h"
 #include "uke_ufs_codec.h"
 #include "uke_ufs_crypto.h"
+#include "uke_ufs_ice.h"
 #include "../include/uke_ufs_rpmb_if.h"
 
 #ifdef __cplusplus
@@ -113,6 +114,8 @@ typedef struct _UKE_UFS_EXTENSION {
      */
     UKE_UFS_CRYPTO_CAP   CryptoCap;
     UKE_UFS_CRYPTO_TABLE Crypto;
+    UKE_ICE              Ice;            /* HWKM v2 engine at UFS + 0x4000 (Ice.Supported after probe) */
+    UKE_SCM_SHM          ScmShm;         /* 8 KiB of the uncached pool, bridged only during SCM calls */
     UKE_UFS_DUMP_PRIVATE_DATA DumpData;
     UKE_UFS_SRB_EXT      DumpSrb;
 
@@ -186,6 +189,17 @@ BOOLEAN UkeUfsDmeSet(_In_ PUKE_UFS_EXTENSION Ext, _In_ ULONG Attr, _In_ ULONG Se
 BOOLEAN UkeUfsDmePeerGet(_In_ PUKE_UFS_EXTENSION Ext, _In_ ULONG Attr, _In_ ULONG Sel, _Out_ PULONG Val, _In_ BOOLEAN AtPassive);
 
 BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive);
+
+ULONG UkeUfsReadDwordParam(_In_ PUKE_UFS_EXTENSION Ext, _In_ PUCHAR Name, _In_ ULONG Default);
+/* uke_ufs_cryptoinit.c: opt-in (CryptoProbe registry DWORD) read-only check of the SCM and ICE paths */
+VOID UkeUfsCryptoProbe(_In_ PUKE_UFS_EXTENSION Ext);
+
+/* uke_ufs_smc.c */
+void UkeUfsSmc(void* ctx, const uint64_t a[8], uint64_t r[4]);
+void UkeUfsScmSleepMs(void* ctx, uint32_t ms);
+uint32_t UkeUfsIceRead(void* ctx, uint32_t offset);
+void UkeUfsIceWrite(void* ctx, uint32_t offset, uint32_t value);
+void UkeUfsIceDelayUs(void* ctx, uint32_t us);
 
 #ifdef __cplusplus
 }

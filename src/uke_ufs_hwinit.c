@@ -45,7 +45,7 @@ static BOOLEAN UkeUfsPollReg(
     }
 }
 
-static ULONG UkeUfsReadDwordParam(
+ULONG UkeUfsReadDwordParam(
     _In_ PUKE_UFS_EXTENSION Ext,
     _In_ PUCHAR Name,
     _In_ ULONG DefaultValue

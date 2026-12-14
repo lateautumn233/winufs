@@ -97,6 +97,9 @@ static BOOLEAN UkeUfsAllocatePool(
         ULONG rpmbOff = 4096u + (UFS_MAX_TRD_SLOTS * UFS_UCD_SLOT_STRIDE_BYTES);
         Ext->RpmbBounceVirt = Ext->PoolVirt + rpmbOff;
         Ext->RpmbBouncePhys = (UINT64)Ext->PoolPhys.QuadPart + (UINT64)rpmbOff;
+        Ext->ScmShm.Virt = Ext->PoolVirt + rpmbOff + UFS_RPMB_BOUNCE_BYTES;
+        Ext->ScmShm.Phys = (UINT64)Ext->PoolPhys.QuadPart + rpmbOff + UFS_RPMB_BOUNCE_BYTES;
+        Ext->ScmShm.Retained = 0u;
     } else {
         Ext->DumpBounceVirt = (PUCHAR)Ext->Ucds + UFS_UCD_SLOT_STRIDE_BYTES;
         Ext->DumpBouncePhys = Ext->UcdsPhysBase + UFS_UCD_SLOT_STRIDE_BYTES;
@@ -646,6 +649,9 @@ BOOLEAN UkeUfsPassiveInitialize(PVOID DeviceExtension) {
     PUKE_UFS_EXTENSION ext = (PUKE_UFS_EXTENSION)DeviceExtension;
     BOOLEAN ok = UkeUfsInitController(ext, TRUE);
     ext->AdapterReady = ok;
+    if (ok) {
+        UkeUfsCryptoProbe(ext);
+    }
     return ok;
 }
 

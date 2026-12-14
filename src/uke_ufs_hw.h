@@ -281,7 +281,9 @@ typedef struct _UKE_UFS_UCD_SLOT {
 
 /* Pool sizing: 4096 alignment headroom + 4096 header block + N * 4096 UCD slots (+ 16 KiB normal-mode RPMB bounce) */
 #define UFS_RPMB_BOUNCE_BYTES        16384u /* 32 * 512B RPMB frames, normal mode ONLY */
-#define UFS_UNCACHED_POOL_BYTES      (4096u + 4096u + (UFS_MAX_TRD_SLOTS * UFS_UCD_SLOT_STRIDE_BYTES) + UFS_RPMB_BOUNCE_BYTES)
+#define UFS_SCM_SHM_BYTES            8192u  /* SCM shared area (wrapped keys, extended args), normal mode ONLY */
+#define UFS_UNCACHED_POOL_BYTES      (4096u + 4096u + (UFS_MAX_TRD_SLOTS * UFS_UCD_SLOT_STRIDE_BYTES) + \
+                                      UFS_RPMB_BOUNCE_BYTES + UFS_SCM_SHM_BYTES)
 #define UFS_DUMP_UNCACHED_POOL_BYTES (4096u + 4096u + UFS_UCD_SLOT_STRIDE_BYTES + UFS_DUMP_BOUNCE_BYTES)
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
