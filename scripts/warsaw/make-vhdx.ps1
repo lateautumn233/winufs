@@ -15,7 +15,8 @@ param(
     [int]$SizeMB = 8192,
     [string]$Wim = 'F:\Library\Downloads\BYDJ-PE-V4.0.3-VI\data\boot\BOOT\boot.wim',
     [string]$VhdxPath = '/vhdx/pe.vhdx',
-    [string]$Cert = 'Warsaw WinUFS RAM Test 53'
+    [string]$Cert = 'Warsaw WinUFS RAM Test 53',
+    [string]$KdNet = 'kdnet-pe46\kdnet.dll'
 )
 $ErrorActionPreference = 'Stop'
 $tool = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\signtool.exe'
@@ -61,6 +62,13 @@ try {
     }
     if (Test-Path "$pkgDir\f2fs.sys") { Copy-Item "$pkgDir\f2fs.sys" "${v}:\Windows\System32\drivers\f2fs.sys" -Force }
     if ($Vd) { Copy-Item $vdSys "${v}:\Windows\System32\drivers\f2fsvd.sys" -Force }
+    # BYDJ's image has no kdnet.dll: the kernel's KDNET (BCD dbgtransport kdnet.dll) then never starts while
+    # bootmgr and winload debug fine (round 88). Take it from the KDNET WinPE (pe46 boot.wim, kdnet-pe46\).
+    if (!(Test-Path "${v}:\Windows\System32\kdnet.dll")) {
+        if (!(Test-Path $KdNet)) { throw "kdnet.dll missing in the image and at $KdNet" }
+        Copy-Item $KdNet "${v}:\Windows\System32\kdnet.dll"
+        'kdnet.dll added'
+    }
 
     reg load HKLM\WinufsVhdx "${v}:\Windows\System32\config\SYSTEM" | Out-Null
     try {
