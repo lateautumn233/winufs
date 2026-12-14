@@ -597,6 +597,30 @@ static void test_vlun(void) {
         CHECK(UkeVlunPatchReportLuns(7u, r, 64u, 80u) == 64 && r[3] == 57u);   /* malformed: untouched */
     }
 
+    /* FBE key page and vendor read */
+    {
+        UKE_VLUN_FBE_KEY k[2];
+        UKE_VLUN_FBE_READ fr;
+        uint8_t page[256], c[16] = {0xC1u, 1u, 0, 0, 0x03u, 0xE7u, 0x11u, 0, 0, 0, 0, 0, 0, 5u, 0, 1u};
+        memset(k, 0, sizeof(k));
+        k[0].Role = 2u; k[1].Role = 3u; k[1].KeyId[0] = 0xAAu; k[1].Secret[31] = 0x55u;
+        CHECK(UkeVlunKeysPage(k, 2u, page, sizeof(page)) == 112 && page[1] == 0xC0u && page[3] == 108u && page[4] == 2u);
+        CHECK(page[8] == 2u && page[9] == 0u && page[60] == 3u && page[61] == 1u && page[64] == 0xAAu && page[111] == 0x55u);
+        CHECK(UkeVlunKeysPage(k, 5u, page, sizeof(page)) == -1 && UkeVlunKeysPage(k, 0u, page, sizeof(page)) == 8);
+        CHECK(UkeVlunKeysPage(k, 2u, page, 10u) == 10);
+        CHECK(UkeVlunParseFbeRead(&v, c, 16u, &fr) == 0 && fr.KeyIndex == 1u && fr.Block == 999u && fr.Blocks == 1u &&
+              fr.Dun == 0x1100000000000005ull);
+        CHECK(UkeVlunParseFbeRead(&v, c, 10u, &fr) == -1);
+        c[15] = 2u;
+        CHECK(UkeVlunParseFbeRead(&v, c, 16u, &fr) == -1);                  /* 999 + 2 > 1000 blocks */
+        c[15] = 0u;
+        CHECK(UkeVlunParseFbeRead(&v, c, 16u, &fr) == -1);
+        c[15] = 1u; c[1] = 4u;
+        CHECK(UkeVlunParseFbeRead(&v, c, 16u, &fr) == -1);
+        c[1] = 0u; c[0] = 0x88u;
+        CHECK(UkeVlunParseFbeRead(&v, c, 16u, &fr) == -1);
+    }
+
     /* image for an independent check: UKE_VLUN_IMAGE=path writes the synthesized blocks (sparse) */
     if (getenv("UKE_VLUN_IMAGE")) {
         FILE* f = fopen(getenv("UKE_VLUN_IMAGE"), "wb");

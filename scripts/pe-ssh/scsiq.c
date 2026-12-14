@@ -4,7 +4,7 @@
  *   DEVICE  \\.\PhysicalDrive0 or \\.\Scsi0: (adapter: then CDBHEX may be prefixed with "lun:" e.g. 7:12000000240000)
  *   CDBHEX  6..16 CDB bytes in hex, a data-in command only (INQUIRY, REPORT LUNS, READ CAPACITY, MODE SENSE)
  * Sends IOCTL_SCSI_PASS_THROUGH (buffered, read only) and prints status, sense and the returned bytes.
- *   scsiq \\.\Scsi0: diag   winufs UKEDIAG0 counters (IOCTL_SCSI_MINIPORT): 16 ULONGs
+ *   scsiq \\.\Scsi0: diag   winufs UKEDIAG0 counters (IOCTL_SCSI_MINIPORT): 24 ULONGs
  * No CRT: aarch64-w64-mingw32-clang -O2 -nostdlib -ffreestanding -fno-builtin -e mainCRTStartup scsiq.c -lkernel32 -o scsiq.exe
  */
 #include <windows.h>
@@ -73,7 +73,7 @@ void mainCRTStartup(void) {
     }
     for (unsigned i = 0; i < sizeof(r); ++i) ((UCHAR*)&r)[i] = 0;
     if (argv[2][0] == L'd' && argv[2][1] == L'i') {
-        static struct { SRB_IO_CONTROL h; ULONG d[16]; } m;
+        static struct { SRB_IO_CONTROL h; ULONG d[24]; } m;
         const char sig[8] = {'U', 'K', 'E', 'D', 'I', 'A', 'G', '0'};
         for (int i = 0; i < 8; ++i) m.h.Signature[i] = (UCHAR)sig[i];
         m.h.HeaderLength = sizeof(m.h);
@@ -87,7 +87,7 @@ void mainCRTStartup(void) {
             put("\r\n");
             ExitProcess(1);
         }
-        for (int i = 0; i < 16; ++i) {
+        for (int i = 0; i < 24; ++i) {
             hex(m.d[i], 8);
             put(i % 8 == 7 ? "\r\n" : " ");
         }

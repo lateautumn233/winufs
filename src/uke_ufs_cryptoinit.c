@@ -231,6 +231,51 @@ VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassi
     }
     Ext->MetaProgramResult = prog;
     Ext->MetaBindResult = bind;
+
+    /*
+     * FBE keys: every handed-over DE/CE key in its own slot over userdata. The software secret is derived once
+     * (passive): it only depends on the wrapped key, not on the slot.
+     */
+    if (prog == UKE_ICE_OK) {
+        ULONG n = 0u;
+        for (ULONG i = 0u; i < Ext->Handoff.Count && n < UKE_VLUN_MAX_FBE; ++i) {
+            const UKE_HANDOFF_KEY* k = &Ext->Handoff.Keys[i];
+            uint32_t h = 0u;
+            int r;
+            if (k->Role == UKE_HANDOFF_ROLE_METADATA) {
+                continue;
+            }
+            if (!Ext->FbeDerived) {
+                Ext->FbeKeys[n].Role = (uint8_t)k->Role;
+                for (ULONG j = 0u; j < 16u; ++j) {
+                    Ext->FbeKeys[n].KeyId[j] = k->KeyId[j];
+                }
+                r = AtPassive ? UkeScmDeriveSwSecret(&scm, &Ext->ScmShm, k->Wrapped, k->Size, Ext->FbeKeys[n].Secret) :
+                                UKE_ICE_ENOTREADY;
+                if (r != 0) {
+                    Ext->FbeResult[n] = r;
+                    UkeHandoffWipe(Ext->FbeKeys[n].Secret, sizeof(Ext->FbeKeys[n].Secret));
+                    n++;
+                    continue;
+                }
+            }
+            r = UkeUfsCryptoBind(&Ext->Crypto, UKE_UFS_KEY_FBE, (uint8_t)(1u + n), (uint8_t)Ext->Handoff.Lun,
+                                 Ext->Handoff.StartLba, Ext->Handoff.BlockCount, k->KeyId, &h);
+            if (r == UKE_UFS_CRYPTO_OK) {
+                r = UkeIceProgramKey(&Ext->Ice, &scm, &Ext->ScmShm, 1u + n, k->Wrapped, k->Size);
+                if (r == UKE_ICE_OK) {
+                    (VOID)UkeUfsCryptoMarkProgrammed(&Ext->Crypto, h);
+                }
+            }
+            Ext->FbeHandle[n] = h;
+            Ext->FbeResult[n] = r;
+            n++;
+        }
+        Ext->FbeCount = n;
+        if (AtPassive) {
+            Ext->FbeDerived = TRUE;
+        }
+    }
     if (!AtPassive) {
         return;
     }

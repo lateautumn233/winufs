@@ -257,3 +257,42 @@ int UkeVlunPatchReportLuns(uint8_t lun, uint8_t* data, uint32_t len, uint32_t al
     be32(data, list + 8u);
     return (int)out;
 }
+
+int UkeVlunKeysPage(const UKE_VLUN_FBE_KEY* keys, uint32_t count, uint8_t* out, uint32_t alloc) {
+    uint8_t d[8 + UKE_VLUN_MAX_FBE * UKE_VLUN_KEY_ENTRY];
+    uint32_t n;
+    if (count > UKE_VLUN_MAX_FBE || (count && !keys)) {
+        return -1;
+    }
+    zero(d, sizeof(d));
+    n = 8u + count * UKE_VLUN_KEY_ENTRY;
+    d[1] = UKE_VLUN_VPD_KEYS;
+    be16(d + 2, n - 4u);
+    d[4] = (uint8_t)count;
+    for (uint32_t i = 0u; i < count; ++i) {
+        uint8_t* e = d + 8u + i * UKE_VLUN_KEY_ENTRY;
+        e[0] = keys[i].Role;
+        e[1] = (uint8_t)i;
+        copy(e + 4, keys[i].KeyId, 16u);
+        copy(e + 20, keys[i].Secret, 32u);
+    }
+    n = (uint32_t)put(out, alloc, d, n);
+    zero(d, sizeof(d));
+    return (int)n;
+}
+
+int UkeVlunParseFbeRead(const UKE_VLUN* v, const uint8_t* cdb, uint8_t cdbLen, UKE_VLUN_FBE_READ* r) {
+    uint64_t dun = 0u;
+    if (!v->Enabled || cdbLen != 16u || cdb[0] != UKE_VLUN_OP_FBE_READ) {
+        return -1;
+    }
+    for (int i = 6; i < 14; ++i) dun = dun << 8 | cdb[i];
+    r->KeyIndex = cdb[1];
+    r->Block = (uint32_t)cdb[2] << 24 | (uint32_t)cdb[3] << 16 | (uint32_t)cdb[4] << 8 | cdb[5];
+    r->Dun = dun;
+    r->Blocks = (uint32_t)cdb[14] << 8 | cdb[15];
+    if (!r->Blocks || (uint64_t)r->Block + r->Blocks > v->Blocks || r->KeyIndex >= UKE_VLUN_MAX_FBE) {
+        return -1;
+    }
+    return 0;
+}

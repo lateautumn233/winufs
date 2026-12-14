@@ -720,13 +720,15 @@ static VOID UkeUfsVlunComplete(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _In_
  */
 static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Inout_ const UCHAR** Cdb,
                                _Inout_ UCHAR* CdbLen, _Inout_ UCHAR* Lun, _In_ ULONG XferLen,
-                               _Out_writes_(16) UCHAR* Rewritten) {
+                               _Out_writes_(16) UCHAR* Rewritten, _Out_ int* FbeCrypt, _Out_ uint8_t* FbeCci,
+                               _Out_ uint64_t* FbeDun) {
     const UCHAR* cdb = *Cdb;
     PUCHAR buf = (XferLen != 0u) ? (PUCHAR)UkeUfsRequestBuffer(Ext, Req) : NULL;
     uint64_t lba = 0u, real = 0u;
     uint32_t blocks = 0u;
     int kind;
 
+    *FbeCrypt = 0;
     Ext->VlunDiag[3]++;
     Ext->VlunDiag[5] = cdb[0];
     if (XferLen != 0u && buf == NULL) {
@@ -775,8 +777,39 @@ static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Ino
         UkeUfsVlunComplete(Ext, Req, 0);
         break;
     case 0x12u:
-        UkeUfsVlunComplete(Ext, Req, UkeVlunInquiry(&Ext->Vlun, cdb, buf, XferLen));
+        UkeUfsVlunComplete(Ext, Req, ((cdb[1] & 1u) && cdb[2] == UKE_VLUN_VPD_KEYS) ?
+                                         UkeVlunKeysPage(Ext->FbeKeys, Ext->FbeCount, buf, XferLen) :
+                                         UkeVlunInquiry(&Ext->Vlun, cdb, buf, XferLen));
         break;
+    case UKE_VLUN_OP_FBE_READ: {
+        UKE_VLUN_FBE_READ fr;
+        uint8_t cci = 0u;
+        int r;
+        if (UkeVlunParseFbeRead(&Ext->Vlun, cdb, *CdbLen, &fr) != 0 || fr.KeyIndex >= Ext->FbeCount ||
+            (uint64_t)fr.Blocks * UKE_VLUN_BLOCK != XferLen || (SrbGetSrbFlags(Req) & SRB_FLAGS_DATA_IN) == 0u) {
+            UkeUfsVlunComplete(Ext, Req, -1);
+            break;
+        }
+        r = UkeUfsCryptoCheckFbeRead(&Ext->Crypto, Ext->FbeHandle[fr.KeyIndex], Ext->Vlun.RealLun,
+                                     Ext->Vlun.RealStart + fr.Block, fr.Blocks, fr.Dun, 0, &cci);
+        if (r == UKE_UFS_CRYPTO_ENOTREADY || r == UKE_UFS_CRYPTO_ESTALE) {
+            UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                    SCSI_SENSE_NOT_READY, 0x04u, 0x01u);
+            break;
+        }
+        if (r != UKE_UFS_CRYPTO_OK) {
+            UkeUfsVlunComplete(Ext, Req, -1);
+            break;
+        }
+        UkeVlunReadCdb(Ext->Vlun.RealStart + fr.Block, fr.Blocks, Rewritten);
+        *Cdb = Rewritten;
+        *CdbLen = 16u;
+        *Lun = Ext->Vlun.RealLun;
+        *FbeCrypt = 1;
+        *FbeCci = cci;
+        *FbeDun = fr.Dun;
+        return FALSE;
+    }
     case 0x25u:
         UkeUfsVlunComplete(Ext, Req, UkeVlunReadCapacity10(&Ext->Vlun, buf, XferLen));
         break;
@@ -815,6 +848,9 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     const UCHAR* cdb;
     UCHAR cdbLen;
     UCHAR vlunCdb[16];
+    int fbeCrypt = 0;
+    uint8_t fbeCci = 0u;
+    uint64_t fbeDun = 0u;
 
     if (func == SRB_FUNCTION_DUMP_POINTERS) {
         PMINIPORT_DUMP_POINTERS dp = (PMINIPORT_DUMP_POINTERS)SrbGetDataBuffer(req);
@@ -1053,7 +1089,7 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
                 /* read-only diagnostics of the key handoff and the virtual LUN, no key material */
                 ULONG hdrLen = sic->HeaderLength;
                 ULONG avail = bufLen - hdrLen;
-                ULONG d[16];
+                ULONG d[24];
                 UkeUfsMemZero(d, sizeof(d));
                 d[0] = 0x47414944u;  /* 'DIAG' */
                 d[1] = (ULONG)ext->HandoffResult;
@@ -1071,6 +1107,11 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
                 d[13] = ext->VlunDiag[4];  /* virtual LUN requests without a mapped buffer */
                 d[14] = ext->VlunDiag[5];  /* last virtual LUN opcode */
                 d[15] = ext->Handoff.Valid;
+                d[16] = ext->FbeCount;
+                for (ULONG i = 0u; i < UKE_VLUN_MAX_FBE; ++i) {
+                    d[17 + i] = (ULONG)ext->FbeResult[i];
+                }
+                d[21] = ext->FbeDerived ? 1u : 0u;
                 StorPortCopyMemory((PUCHAR)dataBuf + hdrLen, d, avail < sizeof(d) ? avail : sizeof(d));
                 sic->ReturnCode = 0u;
                 srbSt = SRB_STATUS_SUCCESS;
@@ -1118,7 +1159,7 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     }
 
     if (ext->Vlun.Enabled && lun == ext->Vlun.Lun && ext->DumpMode == 0u &&
-        UkeUfsVlunStart(ext, req, &cdb, &cdbLen, &lun, xferLen, vlunCdb)) {
+        UkeUfsVlunStart(ext, req, &cdb, &cdbLen, &lun, xferLen, vlunCdb, &fbeCrypt, &fbeCci, &fbeDun)) {
         return TRUE;
     }
 
@@ -1152,6 +1193,12 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
      */
     crypt = ext->DumpMode != 0u ? 0 :
             UkeUfsCryptoForCdb(&ext->Crypto, lun, cdb, cdbLen, xferLen, &cryptCci, &cryptDun);
+    if (fbeCrypt) {
+        /* file contents: the FBE key alone (dm-default-key leaves blocks with an fscrypt context alone) */
+        crypt = 1;
+        cryptCci = fbeCci;
+        cryptDun = fbeDun;
+    }
     if (crypt < 0 || (crypt > 0 && dd != UFS_TRD_DD_READ)) {
         UkeUfsCompleteWithSense(ext, req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
                                 SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);

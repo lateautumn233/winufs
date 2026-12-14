@@ -74,6 +74,44 @@ int UkeVlunModeSense(const uint8_t* cdb, uint8_t* out, uint32_t alloc);   /* hea
  */
 int UkeVlunPatchReportLuns(uint8_t lun, uint8_t* data, uint32_t len, uint32_t alloc);
 
+/*
+ * fscrypt contents (FBE) through the virtual LUN, for the f2fs driver. Kernel callers use SCSI pass-through to
+ * the virtual disk; an administrator can send the same commands, which gives no more than reading the volume.
+ *
+ * INQUIRY EVPD page 0xC0, the loaded FBE keys:
+ *   0      0x00, 0xC0, page length (BE16)
+ *   4      count, 3 reserved
+ *   8 + 52*i   role, key index (operand of 0xC1), 2 reserved, key identifier[16], software secret[32]
+ *   The software secret is what fscrypt derives the file name keys from (HKDF), as with a hardware-wrapped
+ *   key on Linux; the contents key never leaves the inline crypto engine.
+ *
+ * Vendor read 0xC1, 16-byte CDB, data in, 4 KiB blocks of the userdata partition decrypted with an FBE key:
+ *   0 0xC1  1 key index  2..5 partition block (BE32)  6..13 DUN of the first block (BE64)  14..15 blocks (BE16)
+ *   IV_INO_LBLK_64: the DUN's low 32 bits (file block) must not carry within the request.
+ */
+#define UKE_VLUN_VPD_KEYS     0xC0u
+#define UKE_VLUN_OP_FBE_READ  0xC1u
+#define UKE_VLUN_MAX_FBE      4u
+#define UKE_VLUN_KEY_ENTRY    52u
+
+typedef struct _UKE_VLUN_FBE_KEY {
+    uint8_t Role;
+    uint8_t KeyId[16];
+    uint8_t Secret[32];
+} UKE_VLUN_FBE_KEY;
+
+int UkeVlunKeysPage(const UKE_VLUN_FBE_KEY* keys, uint32_t count, uint8_t* out, uint32_t alloc);
+
+typedef struct _UKE_VLUN_FBE_READ {
+    uint8_t  KeyIndex;
+    uint32_t Block;         /* partition block */
+    uint64_t Dun;
+    uint32_t Blocks;
+} UKE_VLUN_FBE_READ;
+
+/* 0 and the request, or -1 (not the vendor read, zero or out of range blocks within v) */
+int UkeVlunParseFbeRead(const UKE_VLUN* v, const uint8_t* cdb, uint8_t cdbLen, UKE_VLUN_FBE_READ* r);
+
 #ifdef __cplusplus
 }
 #endif
