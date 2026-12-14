@@ -7,6 +7,8 @@
 #include "../src/uke_ufs_crypto.h"
 #include "../src/uke_ufs_ice.h"
 #include "../src/uke_ufs_handoff.h"
+#include "../src/uke_ufs_vlun.h"
+#include <stdlib.h>
 
 static unsigned int checks;
 #define CHECK(condition) do { assert(condition); ++checks; } while (0)
@@ -488,6 +490,126 @@ static void test_handoff(void) {
     CHECK(!h.Valid && h.Keys[0].Wrapped[99] == 0u);
 }
 
+static uint64_t rd64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = v << 8 | p[i];
+    return v;
+}
+
+static uint32_t rd32(const uint8_t* p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void test_vlun(void) {
+    static uint8_t b[UKE_VLUN_BLOCK], e[4 * UKE_VLUN_BLOCK];
+    uint8_t guid[16], cdb[16] = {0}, out[64];
+    UKE_VLUN v;
+    uint64_t real = 0;
+    const uint64_t n = 1000u;
+
+    for (int i = 0; i < 16; ++i) guid[i] = (uint8_t)(0x30 + i);
+    CHECK(UkeVlunInit(&v, 6u, 6u, 100u, n, guid) == -1 && !v.Enabled);
+    CHECK(UkeVlunInit(&v, 8u, 0u, 100u, n, guid) == -1);
+    CHECK(UkeVlunInit(&v, 6u, 0u, 100u, 0u, guid) == -1);
+    CHECK(UkeVlunInit(&v, 7u, 0u, 3518464u, n, guid) == 0 && v.Total == 256u + n + 5u && v.Lun == 7u);
+    CHECK(memcmp(v.PartGuid, guid, 15) == 0 && v.PartGuid[15] != guid[15] && v.DiskGuid[15] != v.PartGuid[15]);
+
+    /* protective MBR */
+    UkeVlunSynthBlock(&v, 0u, b);
+    CHECK(b[510] == 0x55u && b[511] == 0xAAu && b[446 + 4] == 0xEEu && rd32(b + 446 + 8) == 1u &&
+          rd32(b + 446 + 12) == v.Total - 1u);
+    /* primary header + entries, with CRCs */
+    for (uint32_t i = 0u; i < 4u; ++i) UkeVlunSynthBlock(&v, 2u + i, e + i * UKE_VLUN_BLOCK);
+    UkeVlunSynthBlock(&v, 1u, b);
+    CHECK(memcmp(b, "EFI PART", 8) == 0 && rd32(b + 12) == 92u && rd64(b + 24) == 1u && rd64(b + 32) == v.Total - 1u);
+    CHECK(rd64(b + 40) == 6u && rd64(b + 48) == 256u + n - 1u && rd64(b + 72) == 2u && rd32(b + 80) == 128u);
+    CHECK(rd32(b + 88) == UkeVlunCrc32(e, sizeof(e)));
+    {
+        uint32_t crc = rd32(b + 16);
+        memset(b + 16, 0, 4);
+        CHECK(crc == UkeVlunCrc32(b, 92u));
+    }
+    CHECK(rd64(e + 32) == 256u && rd64(e + 40) == 256u + n - 1u && e[0] == 0xA2u && e[3] == 0xEBu &&
+          rd64(e + 48) == 0x1000000000000000ull && e[56] == 'u' && e[57] == 0 && e[128] == 0u);
+    CHECK(memcmp(e + 16, v.PartGuid, 16) == 0);
+    /* backup entries and header */
+    {
+        static uint8_t e2[4 * UKE_VLUN_BLOCK];
+        for (uint32_t i = 0u; i < 4u; ++i) UkeVlunSynthBlock(&v, 256u + n + i, e2 + i * UKE_VLUN_BLOCK);
+        CHECK(memcmp(e, e2, sizeof(e)) == 0);
+        UkeVlunSynthBlock(&v, v.Total - 1u, b);
+        CHECK(rd64(b + 24) == v.Total - 1u && rd64(b + 32) == 1u && rd64(b + 72) == 256u + n &&
+              rd32(b + 88) == UkeVlunCrc32(e, sizeof(e)));
+    }
+    UkeVlunSynthBlock(&v, 6u, b);
+    CHECK(b[0] == 0u && b[4095] == 0u);
+
+    /* mapping */
+    CHECK(UkeVlunMap(&v, 0u, 256u, &real) == UKE_VLUN_SYNTH);
+    CHECK(UkeVlunMap(&v, 256u, 1000u, &real) == UKE_VLUN_MAPPED && real == 3518464u);
+    CHECK(UkeVlunMap(&v, 1255u, 1u, &real) == UKE_VLUN_MAPPED && real == 3518464u + 999u);
+    CHECK(UkeVlunMap(&v, 255u, 2u, &real) == UKE_VLUN_EINVAL);
+    CHECK(UkeVlunMap(&v, 1255u, 2u, &real) == UKE_VLUN_EINVAL);
+    CHECK(UkeVlunMap(&v, 1256u, 5u, &real) == UKE_VLUN_SYNTH);
+    CHECK(UkeVlunMap(&v, 1256u, 6u, &real) == UKE_VLUN_EINVAL);
+    CHECK(UkeVlunMap(&v, 0u, 0u, &real) == UKE_VLUN_EINVAL);
+    CHECK(UkeVlunMap(&v, UINT64_MAX, 2u, &real) == UKE_VLUN_EINVAL);
+    UkeVlunReadCdb(0x0102030405060708ull, 0x11223344u, cdb);
+    CHECK(cdb[0] == 0x88u && cdb[2] == 1u && cdb[9] == 8u && cdb[10] == 0x11u && cdb[13] == 0x44u && cdb[1] == 0u);
+
+    /* emulated commands */
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x12u;
+    CHECK(UkeVlunInquiry(&v, cdb, out, 64u) == 36 && out[0] == 0u && memcmp(out + 16, "Android userdata", 16) == 0);
+    CHECK(UkeVlunInquiry(&v, cdb, out, 5u) == 5);
+    cdb[1] = 1u; cdb[2] = 0x00u;
+    CHECK(UkeVlunInquiry(&v, cdb, out, 64u) == 7 && out[3] == 3u && out[6] == 0x83u);
+    cdb[2] = 0x80u;
+    CHECK(UkeVlunInquiry(&v, cdb, out, 64u) == 36 && out[3] == 32u && out[4] == '3' && out[5] == '0');
+    cdb[2] = 0x83u;
+    CHECK(UkeVlunInquiry(&v, cdb, out, 64u) == 48 && out[3] == 44u && out[5] == 1u && out[7] == 40u);
+    cdb[2] = 0xB0u;
+    CHECK(UkeVlunInquiry(&v, cdb, out, 64u) == -1);
+    cdb[1] = 0u; cdb[2] = 0x80u;
+    CHECK(UkeVlunInquiry(&v, cdb, out, 64u) == -1);
+    CHECK(UkeVlunReadCapacity10(&v, out, 64u) == 8 && out[2] == 0x04u && out[3] == 0xECu && out[6] == 0x10u);
+    CHECK(UkeVlunReadCapacity16(&v, out, 64u) == 32 && out[6] == 0x04u && out[7] == 0xECu && out[10] == 0x10u);
+    cdb[0] = 0x1Au;
+    CHECK(UkeVlunModeSense(cdb, out, 64u) == 4 && out[0] == 3u && out[2] == 0x80u);
+    cdb[0] = 0x5Au;
+    CHECK(UkeVlunModeSense(cdb, out, 64u) == 8 && out[1] == 6u && out[3] == 0x80u);
+
+    /* REPORT LUNS from a device with LUN 0..5 and a W-LUN */
+    {
+        uint8_t r[80] = {0};
+        r[3] = 56u;
+        for (int i = 0; i < 6; ++i) r[8 + 8 * i + 1] = (uint8_t)i;
+        r[56] = 0xC1u; r[57] = 0x50u;
+        CHECK(UkeVlunPatchReportLuns(7u, r, 64u, 80u) == 72 && r[3] == 64u && r[64] == 0u && r[65] == 7u);
+        CHECK(UkeVlunPatchReportLuns(7u, r, 72u, 80u) == -1);
+        r[3] = 56u;
+        CHECK(UkeVlunPatchReportLuns(7u, r, 64u, 64u) == 64 && r[3] == 64u);   /* no room: counted, retried larger */
+        r[3] = 56u;
+        CHECK(UkeVlunPatchReportLuns(7u, r, 16u, 16u) == 16 && r[3] == 64u);   /* header-sized first request */
+        r[3] = 56u;
+        CHECK(UkeVlunPatchReportLuns(7u, r, 40u, 80u) == 40 && r[3] == 64u);   /* truncated list */
+        r[3] = 57u;
+        CHECK(UkeVlunPatchReportLuns(7u, r, 64u, 80u) == 64 && r[3] == 57u);   /* malformed: untouched */
+    }
+
+    /* image for an independent check: UKE_VLUN_IMAGE=path writes the synthesized blocks (sparse) */
+    if (getenv("UKE_VLUN_IMAGE")) {
+        FILE* f = fopen(getenv("UKE_VLUN_IMAGE"), "wb");
+        for (uint64_t lba = 0u; f && lba < v.Total; ++lba) {
+            if (lba >= 6u && lba < 256u + n) continue;
+            UkeVlunSynthBlock(&v, lba, b);
+            fseek(f, (long)(lba * UKE_VLUN_BLOCK), SEEK_SET);
+            fwrite(b, 1, UKE_VLUN_BLOCK, f);
+        }
+        if (f) fclose(f);
+    }
+}
+
 int main(void) {
     UKE_UFS_UCD_SLOT slot;
     UKE_UFSHCI_UTRD utrd;
@@ -509,6 +631,7 @@ int main(void) {
     CHECK(Sm8750Lanes(2, 1, 2) == 1);
     CHECK(Sm8750Lanes(2, 2, 0) == 0);
     test_handoff();
+    test_vlun();
 
     /* 1. Verify JESD223 structure sizes and slot geometry */
     CHECK(sizeof(UKE_UFSHCI_UTRD) == 32u);

@@ -117,8 +117,11 @@ static PVOID UkeUfsRequestBuffer(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Srb) {
         buffer != NULL) {
         return buffer;
     }
-    /* Dump port's SRB points to its mapped transfer buffer (all buffers mapped). */
-    return Ext->DumpMode != 0u ? SrbGetDataBuffer(Srb) : NULL;
+    /*
+     * With STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE (dump port, or a key handoff) DataBuffer is a system
+     * address; StorPort's own enumeration requests (REPORT LUNS) have no MDL for StorPortGetSystemAddress.
+     */
+    return (Ext->DumpMode != 0u || Ext->Handoff.Valid) ? SrbGetDataBuffer(Srb) : NULL;
 }
 
 static VOID UkeUfsCompleteWithSense(
@@ -195,6 +198,20 @@ static VOID UkeUfsCompleteSlot(
             if (xferLen != 0u) {
                 StorPortCopyMemory(dataBuf, Ext->DumpMode != 0u ? Ext->DumpBounceVirt :
                                    Ext->Ucds[Slot].TailPad, xferLen);
+            }
+        }
+        if (srbExt->CdbOpcode == 0xA0u) {
+            Ext->VlunDiag[0]++;
+            if (dataBuf == NULL) Ext->VlunDiag[1]++;
+        }
+        if (srbExt->CdbOpcode == 0xA0u && Ext->Vlun.Enabled && dataBuf != NULL) {
+            /* REPORT LUNS: list the virtual userdata LUN too */
+            int n = UkeVlunPatchReportLuns(Ext->Vlun.Lun, (uint8_t*)dataBuf, xferLen, srbExt->AllocLength);
+            Ext->VlunDiag[2] = (ULONG)n;
+            if (n < 0) {
+                Ext->Vlun.Enabled = 0u;     /* the device uses that LUN number itself */
+            } else if ((ULONG)n > xferLen) {
+                SrbSetDataTransferLength(srb, (ULONG)n);
             }
         }
         if (!UkeUfsCanWriteLun(Ext, srbExt->Lun) &&
@@ -492,6 +509,10 @@ static BOOLEAN UkeUfsResetBusCommon(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN In
         }
     }
     Ext->AdapterReady = UkeUfsInitController(Ext, FALSE);
+    if (Ext->AdapterReady && Ext->Handoff.Valid) {
+        UkeUfsActivateMetadataKey(Ext, FALSE);  /* the reset dropped the keyslots */
+        Ext->KeyReloads++;
+    }
     Ext->InReset = FALSE;
     return Ext->AdapterReady;
 }
@@ -595,8 +616,9 @@ ULONG UkeUfsFindAdapter(
     ConfigInfo->WmiDataProvider = FALSE;
     ConfigInfo->MultipleRequestPerLu = (ext->DumpMode == 0u) ? TRUE : FALSE;
     ConfigInfo->TaggedQueuing = (ext->DumpMode == 0u) ? TRUE : FALSE;
-    ConfigInfo->MapBuffers = ext->DumpMode != 0u ? STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE :
-                                                  STOR_MAP_NON_READ_WRITE_BUFFERS;
+    /* the virtual userdata LUN fills read buffers itself (synthesized GPT blocks, emulated replies) */
+    ConfigInfo->MapBuffers = (ext->DumpMode != 0u || ext->Handoff.Valid) ? STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE :
+                                                                         STOR_MAP_NON_READ_WRITE_BUFFERS;
     if ((UkeUfsRegRead(ext, UFS_REG_CAP) & UFS_CAP_64AS) != 0u) {
         ConfigInfo->Dma64BitAddresses = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
     }
@@ -652,7 +674,7 @@ BOOLEAN UkeUfsPassiveInitialize(PVOID DeviceExtension) {
     ext->AdapterReady = ok;
     if (ok) {
         if (ext->Handoff.Valid) {
-            UkeUfsActivateMetadataKey(ext);    /* the probe would re-run the ICE init under the programmed key */
+            UkeUfsActivateMetadataKey(ext, TRUE);    /* the probe would re-run the ICE init under the programmed key */
         } else {
             UkeUfsCryptoProbe(ext);
         }
@@ -679,6 +701,98 @@ static UCHAR UkeUfsHandlePowerSrb(_In_ PUKE_UFS_EXTENSION Ext, _In_ PSCSI_REQUES
     return SRB_STATUS_SUCCESS;
 }
 
+/* Complete a request on the virtual userdata LUN that never reaches the device */
+static VOID UkeUfsVlunComplete(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _In_ int Bytes) {
+    if (Bytes < 0) {
+        UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                SCSI_SENSE_ILLEGAL_REQUEST, 0x24u, 0x00u);
+        return;
+    }
+    SrbSetDataTransferLength(Req, (ULONG)Bytes);
+    SrbSetScsiStatus(Req, SCSISTAT_GOOD);
+    SrbSetSrbStatus(Req, SRB_STATUS_SUCCESS);
+    StorPortNotification(RequestComplete, Ext, Req);
+}
+
+/*
+ * Requests on the virtual LUN: TRUE when completed here, FALSE with *Cdb / *CdbLen / *Lun rewritten to a
+ * READ(16) on the real LUN for blocks inside userdata (the metadata key then applies as for LUN 0).
+ */
+static BOOLEAN UkeUfsVlunStart(_In_ PUKE_UFS_EXTENSION Ext, _In_ PVOID Req, _Inout_ const UCHAR** Cdb,
+                               _Inout_ UCHAR* CdbLen, _Inout_ UCHAR* Lun, _In_ ULONG XferLen,
+                               _Out_writes_(16) UCHAR* Rewritten) {
+    const UCHAR* cdb = *Cdb;
+    PUCHAR buf = (XferLen != 0u) ? (PUCHAR)UkeUfsRequestBuffer(Ext, Req) : NULL;
+    uint64_t lba = 0u, real = 0u;
+    uint32_t blocks = 0u;
+    int kind;
+
+    Ext->VlunDiag[3]++;
+    Ext->VlunDiag[5] = cdb[0];
+    if (XferLen != 0u && buf == NULL) {
+        Ext->VlunDiag[4]++;
+        SrbSetSrbStatus(Req, SRB_STATUS_INTERNAL_ERROR);
+        StorPortNotification(RequestComplete, Ext, Req);
+        return TRUE;
+    }
+    kind = UkeUfsCdbRwRange(cdb, *CdbLen, &lba, &blocks);
+    if (kind == 2 || UkeUfsIsWriteCommand(cdb[0]) || cdb[0] == 0x42u) {
+        UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                SCSI_SENSE_DATA_PROTECT, 0x27u, 0x00u);
+        return TRUE;
+    }
+    if (kind == 1) {
+        int m = ((uint64_t)blocks * UKE_VLUN_BLOCK != XferLen) ? UKE_VLUN_EINVAL :
+                UkeVlunMap(&Ext->Vlun, lba, blocks, &real);
+        if (m == UKE_VLUN_MAPPED) {
+            uint8_t cci = 0u;
+            uint64_t dun = 0u;
+            /* never hand out the encrypted blocks: wait until the metadata key is bound and loaded */
+            if (UkeUfsCryptoMetadataFor(&Ext->Crypto, Ext->Vlun.RealLun, real, blocks, 0, &cci, &dun) != 1) {
+                UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                        SCSI_SENSE_NOT_READY, 0x04u, 0x01u);   /* becoming ready */
+                return TRUE;
+            }
+            UkeVlunReadCdb(real, blocks, Rewritten);
+            *Cdb = Rewritten;
+            *CdbLen = 16u;
+            *Lun = Ext->Vlun.RealLun;
+            return FALSE;
+        }
+        if (m == UKE_VLUN_SYNTH) {
+            for (uint32_t i = 0u; i < blocks; ++i) {
+                UkeVlunSynthBlock(&Ext->Vlun, lba + i, buf + (SIZE_T)i * UKE_VLUN_BLOCK);
+            }
+            UkeUfsVlunComplete(Ext, Req, (int)XferLen);
+            return TRUE;
+        }
+        UkeUfsCompleteWithSense(Ext, Req, SRB_STATUS_ERROR, SCSISTAT_CHECK_CONDITION,
+                                SCSI_SENSE_ILLEGAL_REQUEST, 0x21u, 0x00u);   /* LBA out of range */
+        return TRUE;
+    }
+    switch (cdb[0]) {
+    case 0x00u: case 0x1Bu: case 0x35u: case 0x91u: case 0x1Eu:   /* TUR, START STOP, SYNC CACHE, PREVENT */
+        UkeUfsVlunComplete(Ext, Req, 0);
+        break;
+    case 0x12u:
+        UkeUfsVlunComplete(Ext, Req, UkeVlunInquiry(&Ext->Vlun, cdb, buf, XferLen));
+        break;
+    case 0x25u:
+        UkeUfsVlunComplete(Ext, Req, UkeVlunReadCapacity10(&Ext->Vlun, buf, XferLen));
+        break;
+    case 0x9Eu:
+        UkeUfsVlunComplete(Ext, Req, (cdb[1] & 0x1Fu) == 0x10u ? UkeVlunReadCapacity16(&Ext->Vlun, buf, XferLen) : -1);
+        break;
+    case 0x1Au: case 0x5Au:
+        UkeUfsVlunComplete(Ext, Req, UkeVlunModeSense(cdb, buf, XferLen));
+        break;
+    default:
+        UkeUfsVlunComplete(Ext, Req, -1);
+        break;
+    }
+    return TRUE;
+}
+
 _Use_decl_annotations_
 BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     PUKE_UFS_EXTENSION ext = (PUKE_UFS_EXTENSION)DeviceExtension;
@@ -700,6 +814,7 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     uint64_t ucdPhys;
     const UCHAR* cdb;
     UCHAR cdbLen;
+    UCHAR vlunCdb[16];
 
     if (func == SRB_FUNCTION_DUMP_POINTERS) {
         PMINIPORT_DUMP_POINTERS dp = (PMINIPORT_DUMP_POINTERS)SrbGetDataBuffer(req);
@@ -930,6 +1045,35 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
                     sic->ReturnCode = UKE_UFS_GPT_ERR_INVALID;
                     srbSt = SRB_STATUS_SUCCESS;
                 }
+            } else if (sic->HeaderLength >= sizeof(SRB_IO_CONTROL) && sic->HeaderLength <= bufLen &&
+                       sic->Signature[0] == 'U' && sic->Signature[1] == 'K' &&
+                       sic->Signature[2] == 'E' && sic->Signature[3] == 'D' &&
+                       sic->Signature[4] == 'I' && sic->Signature[5] == 'A' &&
+                       sic->Signature[6] == 'G' && sic->Signature[7] == '0') {
+                /* read-only diagnostics of the key handoff and the virtual LUN, no key material */
+                ULONG hdrLen = sic->HeaderLength;
+                ULONG avail = bufLen - hdrLen;
+                ULONG d[16];
+                UkeUfsMemZero(d, sizeof(d));
+                d[0] = 0x47414944u;  /* 'DIAG' */
+                d[1] = (ULONG)ext->HandoffResult;
+                d[2] = (ULONG)ext->IceEnableResult;
+                d[3] = (ULONG)ext->MetaBindResult;
+                d[4] = (ULONG)ext->MetaProgramResult;
+                d[5] = ext->CryptoEngaged ? 1u : 0u;
+                d[6] = ext->Vlun.Enabled;
+                d[7] = (ULONG)ext->Vlun.Total;
+                d[8] = ext->KeyReloads;
+                d[9] = ext->VlunDiag[0];   /* REPORT LUNS completions seen */
+                d[10] = ext->VlunDiag[1];  /* ... of them without a mapped buffer */
+                d[11] = ext->VlunDiag[2];  /* last patch result */
+                d[12] = ext->VlunDiag[3];  /* requests to the virtual LUN */
+                d[13] = ext->VlunDiag[4];  /* virtual LUN requests without a mapped buffer */
+                d[14] = ext->VlunDiag[5];  /* last virtual LUN opcode */
+                d[15] = ext->Handoff.Valid;
+                StorPortCopyMemory((PUCHAR)dataBuf + hdrLen, d, avail < sizeof(d) ? avail : sizeof(d));
+                sic->ReturnCode = 0u;
+                srbSt = SRB_STATUS_SUCCESS;
             }
         }
         SrbSetSrbStatus(req, srbSt);
@@ -970,6 +1114,11 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
     if (xferLen > ext->MaxTransferLength || (xferLen != 0u && dd == UFS_TRD_DD_NONE)) {
         SrbSetSrbStatus(req, SRB_STATUS_INVALID_REQUEST);
         StorPortNotification(RequestComplete, ext, req);
+        return TRUE;
+    }
+
+    if (ext->Vlun.Enabled && lun == ext->Vlun.Lun && ext->DumpMode == 0u &&
+        UkeUfsVlunStart(ext, req, &cdb, &cdbLen, &lun, xferLen, vlunCdb)) {
         return TRUE;
     }
 
@@ -1025,7 +1174,8 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
         srbExt->UsedBounce = FALSE;
         srbExt->CdbOpcode = cdb[0];
         srbExt->Lun = lun;
-        srbExt->MappedBuffer = (cdb[0] == 0x1Au || cdb[0] == 0x5Au) ?
+        srbExt->AllocLength = xferLen;
+        srbExt->MappedBuffer = (cdb[0] == 0x1Au || cdb[0] == 0x5Au || (cdb[0] == 0xA0u && ext->Vlun.Enabled)) ?
                                UkeUfsRequestBuffer(ext, req) : NULL;
     }
 
@@ -1268,6 +1418,10 @@ SCSI_ADAPTER_CONTROL_STATUS UkeUfsAdapterControl(
         }
         /* ScsiRestartAdapter runs at DIRQL: NEVER pass AtPassive=TRUE. */
         ext->AdapterReady = (ext->MmioBase != NULL) ? UkeUfsInitController(ext, FALSE) : FALSE;
+        if (ext->AdapterReady && ext->Handoff.Valid) {
+            UkeUfsActivateMetadataKey(ext, FALSE);
+            ext->KeyReloads++;
+        }
         return ext->AdapterReady ? ScsiAdapterControlSuccess : ScsiAdapterControlUnsuccessful;
 
     default:

@@ -39,6 +39,7 @@ FORCEINLINE VOID UkeUfsMemBarrier(VOID) {
 #include "uke_ufs_crypto.h"
 #include "uke_ufs_ice.h"
 #include "uke_ufs_handoff.h"
+#include "uke_ufs_vlun.h"
 #include "../include/uke_ufs_rpmb_if.h"
 
 #ifdef __cplusplus
@@ -90,6 +91,7 @@ typedef struct _UKE_UFS_SRB_EXT {
     UCHAR   CdbOpcode;
     UCHAR   Lun;
     UCHAR   ReservedPad[3];
+    ULONG   AllocLength;   /* data buffer size at submission (REPORT LUNS patch) */
     PVOID   MappedBuffer;
 } UKE_UFS_SRB_EXT, *PUKE_UFS_SRB_EXT;
 
@@ -127,7 +129,12 @@ typedef struct _UKE_UFS_EXTENSION {
     LONG                 HandoffResult;  /* UKE_HANDOFF_* of the parse, 1 = no handoff range */
     LONG                 IceEnableResult;
     LONG                 MetaProgramResult;
+    LONG                 MetaBindResult;
+    ULONG                KeyReloads;     /* metadata key programmed again after a bus reset */
     BOOLEAN              CryptoEngaged;  /* ICE enabled before the last HCE, CGE set */
+    /* userdata as a read-only disk with a synthesized GPT on LUN 7 (uke_ufs_vlun.h), once the key is loaded */
+    UKE_VLUN             Vlun;
+    ULONG                VlunDiag[6];    /* UKEDIAG0 counters */
     UKE_UFS_DUMP_PRIVATE_DATA DumpData;
     UKE_UFS_SRB_EXT      DumpSrb;
 
@@ -208,7 +215,7 @@ VOID UkeUfsCryptoProbe(_In_ PUKE_UFS_EXTENSION Ext);
 /* uke_ufs_cryptoinit.c: key handoff (FindAdapter), HCE value with ICE (InitController), metadata key (passive) */
 VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_INFORMATION ConfigInfo);
 ULONG UkeUfsHceEnableValue(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive);
-VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext);
+VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive);
 
 /* uke_ufs_smc.c */
 void UkeUfsSmc(void* ctx, const uint64_t a[8], uint64_t r[4]);

@@ -149,18 +149,31 @@ VOID UkeUfsConsumeHandoff(_In_ PUKE_UFS_EXTENSION Ext, _In_ PPORT_CONFIGURATION_
             UkeHandoffWipe(&Ext->Handoff, sizeof(Ext->Handoff));
             Ext->HandoffResult = UKE_HANDOFF_EMPTY;
         }
+        /*
+         * The virtual userdata LUN exists from the start: StorPort sends REPORT LUNS once, before the passive
+         * initialization. Until the metadata key is loaded its partition reads are refused (DATA PROTECT).
+         */
+        if (Ext->HandoffResult == UKE_HANDOFF_OK && UkeUfsReadDwordParam(Ext, (PUCHAR)"VirtualLun", 1u) != 0u) {
+            ULONG lun = UkeUfsReadDwordParam(Ext, (PUCHAR)"VirtualLunNumber", UKE_VLUN_DEFAULT_LUN);
+            (VOID)UkeVlunInit(&Ext->Vlun, (uint8_t)lun, (uint8_t)Ext->Handoff.Lun, Ext->Handoff.StartLba,
+                              Ext->Handoff.BlockCount, Ext->Handoff.PartitionGuid);
+        }
         return;
     }
 }
 
-/* HCE value for a controller enable: with a handoff, ICE is initialized first and CGE set (AuxOS order) */
+/*
+ * HCE value for a controller enable: with a handoff, ICE is initialized first and CGE set (AuxOS order). Only
+ * MMIO and short stalls, so it also runs in the DIRQL re-initialization after a bus reset.
+ */
 ULONG UkeUfsHceEnableValue(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive) {
     UKE_ICE_IO io = {Ext, UkeUfsIceRead, UkeUfsIceWrite, UkeUfsIceDelayUs};
     ULONG span = Ext->MmioLength > UKE_ICE_OFFSET_IN_UFS ? Ext->MmioLength - UKE_ICE_OFFSET_IN_UFS : 0u;
     int r;
 
+    UNREFERENCED_PARAMETER(AtPassive);
     Ext->CryptoEngaged = FALSE;
-    if (!Ext->Handoff.Valid || !AtPassive || Ext->DumpMode != 0u || Ext->CryptoCap.NumSlots == 0u) {
+    if (!Ext->Handoff.Valid || Ext->DumpMode != 0u || Ext->CryptoCap.NumSlots == 0u) {
         return UFS_HCE_ENABLE;
     }
     r = Ext->Ice.Supported ? UKE_ICE_OK : UkeIceProbe(&Ext->Ice, &io, span);
@@ -194,8 +207,12 @@ typedef struct _UKE_UFS_KEY_HANDOFF_STATUS {
     ULONG HwkmIp;
 } UKE_UFS_KEY_HANDOFF_STATUS;
 
-/* After a passive controller init: bind the metadata key to ICE slot 0 over userdata and program it */
-VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext) {
+/*
+ * After a controller init (passive, or the DIRQL one after a bus reset): bind the metadata key to ICE slot 0
+ * over userdata and program it. The secure calls are bounded (INTERRUPTED and EBUSY retry limits); requests
+ * into userdata are refused until the key is marked programmed. The registry status only at passive level.
+ */
+VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive) {
     UKE_SCM_OPS scm = {Ext, UkeUfsSmc, UkeUfsScmSleepMs};
     const UKE_HANDOFF_KEY* meta = UkeHandoffFind(&Ext->Handoff, UKE_HANDOFF_ROLE_METADATA);
     UKE_UFS_KEY_HANDOFF_STATUS st;
@@ -213,6 +230,10 @@ VOID UkeUfsActivateMetadataKey(_In_ PUKE_UFS_EXTENSION Ext) {
         }
     }
     Ext->MetaProgramResult = prog;
+    Ext->MetaBindResult = bind;
+    if (!AtPassive) {
+        return;
+    }
 
     UkeUfsMemZero(&st, sizeof(st));
     st.Magic = 0x534B4655u;

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MIT
+/*
+ * Read-only virtual LUN that shows the Android userdata partition to Windows as a disk with one Basic Data
+ * partition, so the volume manager creates a volume and a file system (f2fs.sys) can mount it. Android's
+ * GPT type for userdata is not Basic Data, so Windows makes no volume for the real partition.
+ *
+ * Virtual disk, 4 KiB blocks, N = userdata blocks:
+ * LUN number UKE_VLUN_DEFAULT_LUN unless configured: the first number after the device's own LUNs.
+ *   0          protective MBR
+ *   1          GPT header
+ *   2 .. 5     128 partition entries (one used: Basic Data, read-only attribute, "userdata")
+ *   6 .. 255   zero
+ *   256 .. 256+N-1        userdata, mapped 1:1 to the real LUN (decrypted by the metadata key there)
+ *   256+N .. 256+N+3      backup entries
+ *   256+N+4               backup header (last block)
+ * Pure C, host-tested; the miniport emulates the SCSI commands with these helpers.
+ */
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define UKE_VLUN_DEFAULT_LUN  6u        /* StorPort probes LUNs in order and stops at the first missing one */
+#define UKE_VLUN_BLOCK        4096u
+#define UKE_VLUN_PART_START   256u
+#define UKE_VLUN_ENTRIES      128u
+#define UKE_VLUN_ENTRY_BLOCKS 4u          /* 128 entries x 128 bytes */
+#define UKE_VLUN_TAIL         (UKE_VLUN_ENTRY_BLOCKS + 1u)
+
+typedef struct _UKE_VLUN {
+    uint32_t Enabled;
+    uint8_t  Lun;           /* the virtual LUN number */
+    uint8_t  RealLun;
+    uint64_t RealStart;     /* userdata on the real LUN, 4 KiB LBAs */
+    uint64_t Blocks;        /* N */
+    uint64_t Total;         /* virtual disk blocks: 256 + N + 5 */
+    uint8_t  DiskGuid[16];
+    uint8_t  PartGuid[16];
+} UKE_VLUN;
+
+/* Derive the virtual disk from the userdata extent and its GPT unique GUID (on-disk byte order) */
+int UkeVlunInit(UKE_VLUN* v, uint8_t lun, uint8_t realLun, uint64_t realStart, uint64_t blocks,
+                const uint8_t partGuid[16]);
+
+uint32_t UkeVlunCrc32(const uint8_t* p, uint32_t n);
+
+/* Fill one synthesized (non-userdata) block */
+void UkeVlunSynthBlock(const UKE_VLUN* v, uint64_t vlba, uint8_t* block);
+
+#define UKE_VLUN_SYNTH   0   /* entirely outside userdata: fill with UkeVlunSynthBlock */
+#define UKE_VLUN_MAPPED  1   /* entirely inside userdata: *realLba on the real LUN */
+#define UKE_VLUN_EINVAL -1   /* beyond the disk, crossing the userdata edge, zero length */
+int UkeVlunMap(const UKE_VLUN* v, uint64_t vlba, uint32_t blocks, uint64_t* realLba);
+
+/* READ(16) CDB for the real LUN */
+void UkeVlunReadCdb(uint64_t lba, uint32_t blocks, uint8_t cdb[16]);
+
+/*
+ * Emulated responses: write up to alloc bytes into out and return the byte count, or -1 for an unsupported
+ * page / command (ILLEGAL REQUEST). INQUIRY standard data and VPD pages 0x00, 0x80, 0x83.
+ */
+int UkeVlunInquiry(const UKE_VLUN* v, const uint8_t* cdb, uint8_t* out, uint32_t alloc);
+int UkeVlunReadCapacity10(const UKE_VLUN* v, uint8_t* out, uint32_t alloc);
+int UkeVlunReadCapacity16(const UKE_VLUN* v, uint8_t* out, uint32_t alloc);
+int UkeVlunModeSense(const uint8_t* cdb, uint8_t* out, uint32_t alloc);   /* header only, WP set */
+
+/*
+ * REPORT LUNS from the device (data of len valid bytes in a buffer of alloc bytes): append the virtual LUN
+ * when it fits and is not listed. Returns the new valid length (len when unchanged), -1 when the virtual LUN
+ * number is already used by the device.
+ */
+int UkeVlunPatchReportLuns(uint8_t lun, uint8_t* data, uint32_t len, uint32_t alloc);
+
+#ifdef __cplusplus
+}
+#endif
