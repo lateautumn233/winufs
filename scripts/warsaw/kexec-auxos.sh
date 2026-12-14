@@ -8,7 +8,7 @@ set -eo pipefail
 cd "$(dirname "$0")/../.."
 n=${1:?round number}
 kern=${2:-out/warsaw-worktree/build-p0/test58.kern}
-serial=${SERIAL:-PHONE-SERIAL}
+serial=${SERIAL:-$(cat ~/.config/winufs/serial 2>/dev/null)}
 append="panic=10 qcom_scm.download_mode=mini bootserial=ramoops display_no_firmware_fb qcom_ufs.readonly=1 arm_smmu.handoff=1 warsaw_kdnet=1 ${EXTRA_APPEND:-}"
 # By default (KEYS=1) AuxOS converts the userdata metadata + DE keys through KeyMint (3 conversions, read-only),
 # mounts the decrypted userdata read-only on /data, and hands the wrapped keys to Windows in the reserved page of

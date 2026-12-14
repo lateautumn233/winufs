@@ -1,6 +1,6 @@
 # Debug host: start bootaa64.efi from the staged ESP (after stage-pe.ps1). The phone leaves AuxiliaryOS for WinPE.
 #   host.py run efi-run.ps1 [IMAGE]    another EFI program, e.g. /run/f2fsboot.efi after stage-vhdx.ps1
-param([string]$Image = '/mnt/esp/EFI/Boot/bootaa64.efi', [string]$Serial = 'PHONE-SERIAL')
+param([string]$Image = '/mnt/esp/EFI/Boot/bootaa64.efi', [string]$Serial = $env:WINUFS_SERIAL)
 $ErrorActionPreference = 'Continue'
 adb -s $Serial root
 Start-Sleep 2

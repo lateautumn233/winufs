@@ -7,7 +7,9 @@
 
 Working directory on the host: D:\\winufs\\remote\\pe46 (override with WINUFS_HOST_DIR); PYTHONPATH points at its
 deps\\ (pyfatfs). Password: $WINUFS_HOST_PASS or ~/.config/winufs/host.pass (mode 600, never in the repo).
-Host: $WINUFS_HOST (default user@debug-host). Lines that look like keys are dropped from the output.
+Host (user@address): $WINUFS_HOST or ~/.config/winufs/host. The phone's ADB serial ($WINUFS_SERIAL or
+~/.config/winufs/serial) is passed to the scripts as $env:WINUFS_SERIAL. Lines that look like keys are dropped from
+the output.
 """
 import base64
 import os
@@ -16,8 +18,23 @@ import subprocess
 import sys
 from pathlib import Path
 
-HOST = os.environ.get('WINUFS_HOST', 'user@debug-host')
 WORKDIR = os.environ.get('WINUFS_HOST_DIR', r'D:\winufs\remote\pe46')
+
+
+def local_config(env, name, required):
+    """$env, else ~/.config/winufs/NAME: addresses and serials stay out of the repo, like the password"""
+    if os.environ.get(env):
+        return os.environ[env]
+    p = Path.home() / '.config/winufs' / name
+    if p.exists():
+        return p.read_text().strip()
+    if required:
+        sys.exit(f'no {name}: set {env} or create {p}')
+    return ''
+
+
+HOST = local_config('WINUFS_HOST', 'host', True)
+SERIAL = local_config('WINUFS_SERIAL', 'serial', False)
 
 
 def password():
@@ -37,6 +54,7 @@ def run_ps(body, args):
     script = base64.b64encode(body.encode()).decode()
     ps = ("$ProgressPreference='SilentlyContinue'; "
           f"Set-Location {ps_quote(WORKDIR)}; $env:PYTHONPATH=\"$pwd\\deps\"; $env:PYTHONWARNINGS='ignore'; "
+          f"$env:WINUFS_SERIAL={ps_quote(SERIAL)}; "
           f"$__s=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}'))); "
           "try { & $__s " + ' '.join(ps_quote(a) for a in args) +
           " } catch { 'ERROR: ' + ($_ | Out-String); exit 1 }")

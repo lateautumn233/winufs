@@ -1,7 +1,7 @@
 # Debug host: copy a RAM image to the phone (running AuxiliaryOS) and create the EFI runtime over it.
 #   host.py run stage-pe.ps1 F:\Warsaw45\ufs56.img
 # Checks: AuxiliaryOS, root, /run tmpfs; prints the UFS read-only lines of dmesg. The loop and ESP are read-only.
-param([Parameter(Mandatory)][string]$Image, [string]$Serial = 'PHONE-SERIAL')
+param([Parameter(Mandatory)][string]$Image, [string]$Serial = $env:WINUFS_SERIAL)
 $ErrorActionPreference = 'Continue'   # adb writes progress to stderr; failures are checked through $LASTEXITCODE
 function Invoke-Phone { & adb -s $Serial @args; if ($LASTEXITCODE) { throw "adb $args" } }
 # wait up to 3 minutes for the phone to come up in AuxiliaryOS after kexec

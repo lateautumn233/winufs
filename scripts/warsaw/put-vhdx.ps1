@@ -5,7 +5,7 @@
 # The dev box must not run an adb server meanwhile (adb kill-server there first). The file is pushed to
 # /data/local/tmp, then vhdxput copies it into /data/vhdx/pe.vhdx (pinned, fallocated: in-place writes from
 # Windows never need new blocks) and the temporary copy is deleted.
-param([string]$Vhdx = 'I:\warsaw\pe.vhdx', [string]$Tools = 'vhdx1', [string]$Serial = 'PHONE-SERIAL',
+param([string]$Vhdx = 'I:\warsaw\pe.vhdx', [string]$Tools = 'vhdx1', [string]$Serial = $env:WINUFS_SERIAL,
       [string]$BusId = '3-4', [string]$Dst = '/data/vhdx/pe.vhdx')
 $ErrorActionPreference = 'Continue'   # adb and usbipd write progress to stderr; $LASTEXITCODE is checked
 function Invoke-Phone { & adb -s $Serial @args; if ($LASTEXITCODE) { throw "adb $args" } }

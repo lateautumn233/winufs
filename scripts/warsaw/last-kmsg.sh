@@ -3,7 +3,7 @@
 #   scripts/warsaw/last-kmsg.sh N     -> out/p0/bootN-kmsg.log
 cd "$(dirname "$0")/../.."
 n=${1:?round number}
-serial=${SERIAL:-PHONE-SERIAL}
+serial=${SERIAL:-$(cat ~/.config/winufs/serial 2>/dev/null)}
 adb -s $serial wait-for-device
 for i in {1..35}; do
     adb -s $serial exec-out 'su -c "cat /data/vendor/diag/last_kmsg"' >out/p0/boot$n-kmsg.log

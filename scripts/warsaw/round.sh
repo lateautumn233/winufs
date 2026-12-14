@@ -13,7 +13,7 @@ USBIP_BUSID=${USBIP_BUSID:-3-4}   # the phone on the debug host, shared with the
 here="$(cd "$(dirname "$0")" && pwd)"
 n=${1:?round number}
 step=${2:?step}
-serial=${SERIAL:-PHONE-SERIAL}
+serial=${SERIAL:-$(cat ~/.config/winufs/serial 2>/dev/null)}
 host() { python3 "$here/host.py" run "$here/$1" "${@:2}"; }
 case $step in
 pack)
@@ -61,7 +61,7 @@ back)
     # share the phone with the Linux dev box again once Android's USB device is up on the host (binding the
     # WinPE KDNET device instead does not carry over); the usbip-autoattach service then picks it up
     python3 "$here/host.py" ps <<< "\$t=(Get-Date).AddMinutes(2); while ((Get-Date) -lt \$t -and !(usbipd list | Select-String '$USBIP_BUSID +18d1:')) { Start-Sleep 3 }; adb kill-server 2>\$null; usbipd unbind --busid $USBIP_BUSID 2>&1; Start-Sleep 3; usbipd bind --busid $USBIP_BUSID --force 2>&1" || true
-    for i in {1..24}; do timeout 5 adb -s "${SERIAL:-PHONE-SERIAL}" get-state >/dev/null 2>&1 && break; sleep 5; done
+    for i in {1..24}; do timeout 5 adb -s "$serial" get-state >/dev/null 2>&1 && break; sleep 5; done
     "$here/last-kmsg.sh" "$n"
     ;;
 *)

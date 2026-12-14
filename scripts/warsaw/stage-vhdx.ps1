@@ -9,7 +9,7 @@
 # EFI runtime without a boot disk (a kexec boot disk must be a RAM loop): every disk is published, the dm disk
 # read-only, UFS behind the firewall. Then efi-run.ps1 starts /mnt/esp/EFI/Boot/bootaa64.efi and bootmgr finds its
 # disk through the loaded image's device path. The boot menu offers the same loader; its default stays AuxiliaryOS.
-param([string]$Serial = 'PHONE-SERIAL', [string]$Vhdx = '/vhdx/pe.vhdx')
+param([string]$Serial = $env:WINUFS_SERIAL, [string]$Vhdx = '/vhdx/pe.vhdx')
 $ErrorActionPreference = 'Continue'
 function Invoke-Phone { & adb -s $Serial @args; if ($LASTEXITCODE) { throw "adb $args" } }
 $deadline = (Get-Date).AddMinutes(3)
