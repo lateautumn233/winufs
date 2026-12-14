@@ -1,0 +1,14 @@
+Clipchamp.Clipchamp
+Microsoft.BingNews
+Microsoft.BingWeather
+Microsoft.MicrosoftOfficeHub
+Microsoft.MicrosoftSolitaireCollection
+Microsoft.OutlookForWindows
+Microsoft.Todos
+Microsoft.WindowsFeedbackHub
+Microsoft.Xbox.TCUI
+Microsoft.XboxGamingOverlay
+Microsoft.XboxIdentityProvider
+Microsoft.XboxSpeechToTextOverlay
+Microsoft.YourPhone
+MSTeams

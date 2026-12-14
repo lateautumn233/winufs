@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-src=${AUX_SRC:-$HOME/kexec/src/AuxiliaryOS}
-build=${AUX_BUILD:-$HOME/kexec/build-warsaw}
+src=${AUX_SRC:-$PWD/AuxiliaryOS}
+build=${AUX_BUILD:-${WARSAW_OUT:-$PWD/out/warsaw-worktree}/build-warsaw}
 mkdir -p out/p0
 if [[ ${1:-} == --test ]]; then
     mono=$src/libs/monocypher/upstream/src
