@@ -42,11 +42,11 @@ $p.Id|Set-Content kd35.pid
 while(!$p.WaitForExit(350)){ if(Test-Path kd35.in){$c=Get-Content kd35.in;Remove-Item kd35.in;foreach($l in $c){$p.StandardInput.WriteLine($l)}} }
 '@
         Set-Content kd-listener.ps1 $body -Encoding UTF8
-        # through WMI: a Start-Process child dies with the host.py SSH session, leaving kd.exe without its input
-        # pump (kd35.in never read, round 93)
-        Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-            CommandLine = 'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File D:\winufs\kd\kd-listener.ps1'
-            CurrentDirectory = 'D:\winufs\kd' } | Out-Null
+        # as a scheduled task: a Start-Process child dies with the host.py SSH session, leaving kd.exe without its
+        # input pump (kd35.in never read, round 93), and a WMI-created one exited at once in round 97
+        schtasks /create /f /tn WinufsKd /sc once /st 00:00 /rl highest /tr `
+            'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File D:\winufs\kd\kd-listener.ps1' | Out-Null
+        schtasks /run /tn WinufsKd | Out-Null
         Start-Sleep 3
         "listener running: $([bool](Running))"
     }
