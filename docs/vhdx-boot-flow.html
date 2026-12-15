@@ -564,14 +564,13 @@ ol.src{font-size:12.5px;color:var(--muted)}
 <p class="note">Windows 用 <code>-Sh</code>（关缓存、写带 FUA）；Android 用 <code>scripts/warsaw/ufsbench.c</code>（O_DIRECT，N 线程各 1 个请求）。完整数据见 <code>docs/vhdx-disk-perf.md</code>。</p>
 </div>
 <div class="box fold" tabindex="0">
-  <h3>为什么慢（摘自 docs/vhdx-disk-perf.md）</h3>
-  <p class="brief">WriteBooster 没开；完成处理全挤在 CPU0</p>
+  <h3>第 97 轮优化后（winufs e9f07fd）</h3>
+  <p class="brief">开 WriteBooster + 全双工/DPC 重定向：顺序写 3151 MiB/s，4K QD32 读 121.6K</p>
   <ul class="detail" style="margin:0;padding-left:18px;font-size:12.8px">
-    <li><b>顺序写：winufs 没开 WriteBooster。</b>Android 下 <code>wb_enable=true</code>；这是易失性 flag，winufs 重新初始化后就是关的，写入直落 TLC。带不带 FUA、QD8 还是 QD32 都卡在 640–670 MiB/s。</li>
-    <li><b>高队列随机读：完成处理全在 CPU0。</b>传统单门铃 + 单中断 + 半双工同步；QD32 时 CPU0 内核占用 84%，其余核 5–30%。Android 用 MCQ，8 个 MSI 分散多核。</li>
-    <li><b>QD1 延迟多 25–60%：</b>每笔都经 CPU0 中断 + Storport 半双工路径；f2fsvd/VHDX 再加约 0.02 ms。</li>
-    <li><b>偶发约 0.5 s 停顿：</b>只在 Windows 出现，userdata 裸盘也有，在 winufs 或更下层，待查。</li>
-    <li><b>改进方向：</b>开 WriteBooster（只改易失性 flag 0x0E/0x0F/0x10）→ FullDuplex + DPC 重定向分散完成 → MCQ + MSI。</li>
+    <li><b>WriteBooster：</b>初始化后读设备描述符，共享缓冲时 SET FLAG 0x0E/0x10/0x0F（只改易失性 flag）。顺序写 642 → 3151 MiB/s。</li>
+    <li><b>全双工 + DPC 重定向：</b>StartIo 不再在 DIRQL 持中断锁运行；完成 DPC 回到发起 CPU。4K QD32 读 73.6K → 121.6K，写 123K → 151K；约 0.5 s 的偶发停顿消失。</li>
+    <li><b>剩余差距：</b>CPU0 仍承担全部中断（60% 内核时间），4K QD32 读离 Android 的 151K 还差约 20%，需要 MCQ + MSI。</li>
+    <li>正确性：1 GiB 写入回读一致，f2fsvd 0 错误，回 Android fsck 无错。</li>
   </ul>
 </div>
 </div>

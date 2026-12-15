@@ -1,4 +1,4 @@
-# Warsaw：VHDX 平鋪啟動的磁碟效能（第 95 輪，2026-12-15）
+# Warsaw：VHDX 平鋪啟動的磁碟效能（第 95 輪基線、第 97 輪優化後，2026-12-15）
 
 從 `/data/vhdx/pe.vhdx`（8 GiB 固定 VHDX，4 KiB 扇區）平鋪啟動的 WinPE（10.0.28000.1450）裡量測。
 資料路徑：NTFS（X:）→ f2fsvd（VHDX BAT + f2fs extent 映射）→ winufs 虛擬 LUN（白名單、metadata 金鑰加解密）→ UFS。
@@ -93,3 +93,28 @@ Android UFS 狀態（`/sys/devices/platform/soc/1d84000.ufshc`）：`wb_on=1`、
 | WriteBooster | 初始化後 SET FLAG `fWriteBoosterEn`(0x0E)、`fWriteBoosterBufferFlushEn`(0x0F)、`fWriteBoosterBufferFlushDuringHibernate`(0x10)，先讀描述符確認支援；只改揮發性旗標，不寫資料 | 順序寫接近 1.4 GB/s，小寫延遲下降 |
 | 完成分散 | `StorSynchronizeFullDuplex` + `StorPortInitializePerfOpts`（DPC 重導、完成回到發起 CPU），中斷裡只收集、DPC 完成；或把 UFS SPI 路由到大核 | 4K QD32 往 120–150K |
 | MCQ + ESI | 每 CPU 一個提交/完成佇列 + MSI（需 GIC ITS / ACPI MSI 支援） | 接近 Android |
+
+## 第 97 輪：WriteBooster + 全雙工/DPC 重導（winufs e9f07fd）
+
+同一 pe.vhdx、同一組 DiskSpd 參數（`-d8`，其餘同上）。UKEDIAG `d[22]=1`（WriteBooster 開啟）、`d[23]=0xC0000001`
+（全雙工、PerfOpts 接受、DPC 重導）。原始輸出未入庫。
+
+| 測試 | 第 95 輪 | 第 97 輪 | Android 基線 |
+|---|---|---|---|
+| 順序寫 1M QD8 | 642 MiB/s（p50 10.1 ms） | **3151 MiB/s**（p50 1.67 ms） | 1393 MiB/s（f2fs 檔） |
+| 順序讀 1M QD8 | 4198 MiB/s | 4246 MiB/s | 4280 MiB/s |
+| 隨機讀 4K QD1 | 9.8K，0.102 ms | 10.9K，0.092 ms | 12.9K，0.077 ms |
+| 隨機寫 4K QD1 | 20.2K，0.049 ms | 21.7K，0.046 ms | 31.5K，0.031 ms |
+| 隨機讀 4K QD32 | 73.6K，0.434 ms | **121.6K**，0.262 ms | 151K，0.211 ms |
+| 隨機寫 4K QD32 | 123.5K | **151.2K** | —（不可比） |
+| 4K 70/30 QD32 | 61.5K | 89.3K | — |
+| 隨機讀 64K QD8 | 1380 MiB/s | 1246 MiB/s | — |
+| 隨機寫 64K QD8 | 631 MiB/s | 707 MiB/s | — |
+| 最大延遲（4K 讀 QD32） | 1.8 ms（多項 496–523 ms） | 3.3 ms，未再出現約 0.5 s 停頓 | — |
+
+- 順序寫超過 Android 基線，是因爲 Android 那組經 f2fs 檔案與其分配路徑，這裡是原地覆寫既有塊，全落在 WriteBooster 的 SLC 緩衝；
+  2 GiB 測試量沒有耗盡緩衝，持續大量寫入時會回落到 TLC 速度。
+- 4K QD32 讀時 CPU2–5 佔用由 5–12% 升到 26–31%（完成 DPC 已分散），CPU0 仍有 60% 內核時間（ISR 本身）。剩下的差距要靠
+  MCQ + MSI 把中斷也分散。
+- 正確性：vhdxw 在 X: 寫 1 GiB 圖樣後兩次回讀全部一致；f2fsvd 51 GB 寫入 0 錯誤；回 Android 開機 fsck.f2fs 無錯。
+- 64K 隨機讀略降（1380→1246），單次量測，可能是誤差，未重測。
