@@ -122,6 +122,7 @@ VOID UkeUfsReadConfig(_In_ PUKE_UFS_EXTENSION Ext) {
     /* Microsoft boot-drive restriction: NEVER access the registry in dump/hiber mode. */
     if (Ext->DumpMode != 0u) {
         UkeUfsInitDefaultConfig(Ext, TRUE);
+        Ext->WriteBoosterEnable = 0u;
         return;
     }
 
@@ -132,6 +133,8 @@ VOID UkeUfsReadConfig(_In_ PUKE_UFS_EXTENSION Ext) {
     Ext->Config.TimeoutMs = UkeUfsReadDwordParam(Ext, (PUCHAR)"TimeoutMs", 250u);
 
     Ext->Config.AutoHibern8IdleMs = UkeUfsReadDwordParam(Ext, (PUCHAR)"AutoHibern8IdleMs", UFS_AHIT_DEFAULT_MS);
+    Ext->WriteBoosterEnable = UkeUfsReadDwordParam(Ext, (PUCHAR)"WriteBooster", 1u);
+    Ext->FullDuplex = UkeUfsReadDwordParam(Ext, (PUCHAR)"FullDuplex", 1u) != 0u;
 
     UkeUfsSanitizeConfig(Ext);
 }
@@ -636,6 +639,8 @@ static BOOLEAN UkeUfsReadDescriptorRuntime(
     _Out_ PULONG OutActualLen
 );
 
+static VOID UkeUfsEnableWriteBooster(_In_ PUKE_UFS_EXTENSION Ext);
+
 BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive) {
     ULONG cfg0, cfg1;
     ULONG completed = 0u, required;
@@ -800,6 +805,9 @@ BOOLEAN UkeUfsInitController(_In_ PUKE_UFS_EXTENSION Ext, _In_ BOOLEAN AtPassive
     }
 
     UkeUfsNegotiateHs(Ext, AtPassive);
+    if (Ext->DumpMode == 0u) {
+        UkeUfsEnableWriteBooster(Ext);
+    }
     if (Ext->Config.ReadOnlyMode == 0u || Ext->DumpMode != 0u) {
         UCHAR unit[0x23];
         ULONG actual = 0u;
@@ -929,6 +937,77 @@ static BOOLEAN UkeUfsReadDescriptorRuntime(
     }
     *OutActualLen = dataLen;
     return (dataLen > 0u);
+}
+
+/* One flag query on the internal slot (runtime path): SET FLAG when Set, else READ FLAG into *Value */
+static BOOLEAN UkeUfsFlagRuntime(_In_ PUKE_UFS_EXTENSION Ext, _In_ UCHAR Idn, _In_ BOOLEAN Set, _Out_opt_ PULONG Value) {
+    ULONG intSlot = Ext->InternalSlot;
+    UKE_UFS_UCD_SLOT* slot = &Ext->Ucds[intSlot];
+    uint64_t slotPhys = Ext->UcdsPhysBase + (uint64_t)intSlot * UFS_UCD_SLOT_STRIDE_BYTES;
+    const UKE_UFSHCI_QUERY_UPIU* qr;
+
+    UkeUfsEncodeQueryFlag(slot, (uint8_t)(0xB0u | (Ext->NextTaskTag++ & 0x0Fu)), Set ? 1u : 0u,
+                          Set ? UFS_QUERY_OP_SET_FLAG : UFS_QUERY_OP_READ_FLAG, Idn);
+    UkeUfsEncodeUtrd(&Ext->Utrl[intSlot], slotPhys, UFS_TRD_DD_NONE, UFS_UCD_RESP_OFFSET_BYTES,
+                     UFS_UCD_RESP_MAX_BYTES, UFS_UCD_PRDT_OFFSET_BYTES, 0u);
+    if (!UkeUfsSubmitInternalRuntime(Ext, intSlot, 100000u)) {
+        return FALSE;
+    }
+    qr = (const UKE_UFSHCI_QUERY_UPIU*)slot->RespBytes;
+    if ((qr->Hdr.TransType & 0x3Fu) != UFS_UPIU_TX_QUERY_RESP || qr->Hdr.Response != 0u) {
+        return FALSE;
+    }
+    if (Value != NULL) {
+        *Value = *((const uint8_t*)&qr->ValueBe + 3) & 0x1u;
+    }
+    return TRUE;
+}
+
+/*
+ * WriteBooster as Android's ufshcd turns it on (wb_on, flush, flush during hibern8): the flags are volatile, so
+ * after a controller init they are off and sequential writes go straight to TLC (about half of Android's speed).
+ * Only the shared buffer is handled; this changes device flags, never data.
+ */
+static VOID UkeUfsEnableWriteBooster(_In_ PUKE_UFS_EXTENSION Ext) {
+    UCHAR dev[0x59];
+    ULONG len = 0u;
+    ULONG ext;
+    ULONG units;
+    ULONG on = 0u;
+    static const UCHAR flags[] = {
+        UFS_QUERY_FLAG_WB_EN, UFS_QUERY_FLAG_WB_FLUSH_H8, UFS_QUERY_FLAG_WB_FLUSH_EN
+    };
+    ULONG i;
+
+    if (Ext->WriteBoosterEnable == 0u) {
+        Ext->WriteBoosterResult = 0;
+        return;
+    }
+    if (!UkeUfsReadDescriptorRuntime(Ext, 0x00u, 0x00u, dev, sizeof(dev), &len) || len < 0x58u) {
+        Ext->WriteBoosterResult = 4;
+        return;
+    }
+    ext = ((ULONG)dev[0x4F] << 24) | ((ULONG)dev[0x50] << 16) | ((ULONG)dev[0x51] << 8) | dev[0x52];
+    if ((ext & (1u << 8)) == 0u) {          /* dExtendedUFSFeaturesSupport bit 8: WriteBooster */
+        Ext->WriteBoosterResult = 2;
+        return;
+    }
+    if (dev[0x53] != 1u) {                  /* bWriteBoosterBufferType: 1 = shared */
+        Ext->WriteBoosterResult = 7;
+        return;
+    }
+    units = ((ULONG)dev[0x54] << 24) | ((ULONG)dev[0x55] << 16) | ((ULONG)dev[0x56] << 8) | dev[0x57];
+    if (units == 0u) {                      /* dNumSharedWriteBoosterBufferAllocUnits */
+        Ext->WriteBoosterResult = 3;
+        return;
+    }
+    for (i = 0u; i < sizeof(flags); ++i) {
+        if (!UkeUfsFlagRuntime(Ext, flags[i], TRUE, NULL)) {
+            Ext->WriteBoosterResult = 5;
+            return;
+        }
+    }
+    Ext->WriteBoosterResult = (UkeUfsFlagRuntime(Ext, UFS_QUERY_FLAG_WB_EN, FALSE, &on) && on) ? 1 : 6;
 }
 
 static BOOLEAN UkeUfsRpmbScsiCmd(

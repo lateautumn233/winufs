@@ -130,6 +130,20 @@ typedef struct _UKE_UFS_EXTENSION {
     LONG                 IceEnableResult;
     LONG                 MetaProgramResult;
     LONG                 MetaBindResult;
+    /*
+     * WriteBooster (volatile device flags, set after every init; no data written): registry WriteBooster=0 turns it
+     * off. Result: 0 not run, 1 on, 2 not supported, 3 no shared buffer, 4 descriptor read failed, 5 SET FLAG
+     * failed, 6 flag reads back 0, 7 LU-dedicated buffer (not handled)
+     */
+    ULONG                WriteBoosterEnable;
+    /*
+     * StorSynchronizeFullDuplex (registry FullDuplex, default 1): StartIo runs at DISPATCH beside the ISR instead of
+     * at DIRQL under the interrupt lock; every StartIo access to state the ISR changes already goes through
+     * StorPortSynchronizeAccess. PerfOptsResult: bit 31 = StorPortInitializePerfOpts accepted, low bits = flags set.
+     */
+    ULONG                FullDuplex;
+    ULONG                PerfOptsResult;
+    LONG                 WriteBoosterResult;
     ULONG                KeyReloads;     /* metadata key programmed again after a bus reset */
     BOOLEAN              CryptoEngaged;  /* ICE enabled before the last HCE, CGE set */
     /* userdata as a read-only disk with a synthesized GPT on LUN 7 (uke_ufs_vlun.h), once the key is loaded */

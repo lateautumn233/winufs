@@ -622,7 +622,8 @@ ULONG UkeUfsFindAdapter(
     if ((UkeUfsRegRead(ext, UFS_REG_CAP) & UFS_CAP_64AS) != 0u) {
         ConfigInfo->Dma64BitAddresses = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
     }
-    ConfigInfo->SynchronizationModel = StorSynchronizeHalfDuplex;
+    ConfigInfo->SynchronizationModel = (ext->DumpMode == 0u && ext->FullDuplex) ? StorSynchronizeFullDuplex :
+                                                                                StorSynchronizeHalfDuplex;
 
     ConfigInfo->RequestedDumpBufferSize = UFS_DUMP_UNCACHED_POOL_BYTES;
     if (!UkeUfsAllocatePool(ext, ConfigInfo)) {
@@ -640,6 +641,29 @@ ULONG UkeUfsFindAdapter(
     }
 
     return SP_RETURN_FOUND;
+}
+
+/*
+ * One GIC SPI delivers every completion to the same CPU; with DPC redirection Storport runs the completion DPCs
+ * (class driver, file system, I/O completion) on the CPU that issued each request instead of piling them there.
+ */
+static VOID UkeUfsInitPerfOpts(_In_ PUKE_UFS_EXTENSION Ext) {
+    PERF_CONFIGURATION_DATA perf;
+    ULONG want = STOR_PERF_DPC_REDIRECTION;
+
+    UkeUfsMemZero(&perf, sizeof(perf));
+    perf.Version = STOR_PERF_VERSION_3;
+    perf.Size = sizeof(perf);
+    if (StorPortInitializePerfOpts(Ext, TRUE, &perf) != STOR_STATUS_SUCCESS) {
+        Ext->PerfOptsResult = 0u;
+        return;
+    }
+    want &= perf.Flags;
+    perf.Flags = want;
+    Ext->PerfOptsResult = want;
+    if (want != 0u && StorPortInitializePerfOpts(Ext, FALSE, &perf) == STOR_STATUS_SUCCESS) {
+        Ext->PerfOptsResult |= 0x80000000u;
+    }
 }
 
 _Use_decl_annotations_
@@ -660,6 +684,7 @@ BOOLEAN UkeUfsHwInitialize(PVOID DeviceExtension) {
         ext->AdapterReady = UkeUfsInitController(ext, FALSE);
         return ext->AdapterReady;
     }
+    UkeUfsInitPerfOpts(ext);
     if (!StorPortEnablePassiveInitialization(ext, UkeUfsPassiveInitialize)) {
         ext->AdapterReady = UkeUfsInitController(ext, FALSE);
         return ext->AdapterReady;
@@ -1169,6 +1194,8 @@ BOOLEAN UkeUfsStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb) {
                     d[17 + i] = (ULONG)ext->FbeResult[i];
                 }
                 d[21] = ext->FbeDerived ? 1u : 0u;
+                d[22] = (ULONG)ext->WriteBoosterResult;
+                d[23] = ext->PerfOptsResult | (ext->FullDuplex ? 0x40000000u : 0u);
                 StorPortCopyMemory((PUCHAR)dataBuf + hdrLen, d, avail < sizeof(d) ? avail : sizeof(d));
                 sic->ReturnCode = 0u;
                 srbSt = SRB_STATUS_SUCCESS;
@@ -1456,7 +1483,8 @@ BOOLEAN UkeUfsResetBus(PVOID DeviceExtension, ULONG PathId) {
     UNREFERENCED_PARAMETER(PathId);
     /* Under StorSynchronizeHalfDuplex, HwStorResetBus runs at DIRQL with
      * StartIoLock and InterruptLock already held by Storport. */
-    return UkeUfsResetBusLocked(ext);
+    /* half duplex: DIRQL with the interrupt lock held; full duplex: DISPATCH with only the StartIo lock */
+    return ext->FullDuplex ? UkeUfsResetBusFromStartIo(ext) : UkeUfsResetBusLocked(ext);
 }
 
 _Use_decl_annotations_

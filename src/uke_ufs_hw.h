@@ -167,6 +167,9 @@ extern "C" {
 #define UFS_QUERY_OP_READ_FLAG    0x05u
 #define UFS_QUERY_OP_SET_FLAG     0x06u
 #define UFS_QUERY_FLAG_DEVICE_INIT 0x01u
+#define UFS_QUERY_FLAG_WB_EN       0x0Eu /* fWriteBoosterEn */
+#define UFS_QUERY_FLAG_WB_FLUSH_EN 0x0Fu /* fWriteBoosterBufferFlushEn */
+#define UFS_QUERY_FLAG_WB_FLUSH_H8 0x10u /* fWriteBoosterBufferFlushDuringHibernate */
 #define UFS_QUERY_ATTR_BOOT_LUN_EN 0x00u
 
 #define UFS_MAX_TRD_SLOTS         32u
